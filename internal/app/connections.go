@@ -16,12 +16,14 @@ type connectionForm struct {
 	name                string
 	originalName        string
 	engine              string
+	postgresPreset      string
 	config              database.Config
 	maxBytes, errorText string
 	infoText            string
 	passwordMode        string
 	credentialsOnly     bool
 	adcChecked          bool
+	adcDetails          string
 	gcloudPath          string
 	adcSigningIn        bool
 }
@@ -35,6 +37,7 @@ func (a *App) open() {
 	if a.busy || a.connectionStoreBusy {
 		return
 	}
+	a.reconnectQuery, a.showQueryReconnect = nil, false
 	a.connectionForm = connectionForm{engine: string(database.PostgreSQL)}
 	a.connectionForm.applyEngineDefaults()
 	a.showConnection = true
@@ -112,8 +115,10 @@ func connectionField(c *ui.Context, k palette, label string, value *string, secr
 func (form *connectionForm) applyEngineDefaults() {
 	engine := database.Engine(form.engine)
 	form.config = database.Config{Engine: engine}
+	form.postgresPreset = ""
 	form.errorText, form.infoText, form.passwordMode = "", "", ""
 	form.adcChecked, form.gcloudPath = false, ""
+	form.adcDetails = ""
 	form.maxBytes = "1073741824"
 	switch engine {
 	case database.PostgreSQL:
@@ -123,6 +128,24 @@ func (form *connectionForm) applyEngineDefaults() {
 		form.config.Host, form.config.Port = "localhost", "3306"
 		form.config.User, form.config.SSLMode = "root", "preferred"
 	}
+}
+
+func (form *connectionForm) applyPostgresPreset() {
+	form.config.AdobePreset = form.postgresPreset == database.AdobeQueryService
+	form.config.AdobeAutoJSON = form.config.AdobePreset
+	if !form.config.AdobePreset {
+		return
+	}
+	if form.config.Host == "localhost" {
+		form.config.Host = ""
+	}
+	if form.config.Database == "postgres" {
+		form.config.Database = ""
+	}
+	if form.config.User == "postgres" {
+		form.config.User = ""
+	}
+	form.config.Port, form.config.SSLMode = "80", "require"
 }
 func (a *App) connectionDialog(c *ui.Context, k palette) {
 	if a.connectionForm.credentialsOnly {
@@ -235,6 +258,16 @@ func (a *App) connectionFormView(c *ui.Context, k palette, native bool) {
 					})
 					ui.Text(c, "Browse for an existing database, or create an empty SQLite file.").FontSize(11).TextColor(k.muted)
 				case database.PostgreSQL:
+					if form.postgresPreset == "" {
+						form.postgresPreset = string(database.PostgreSQL)
+						if form.config.IsAdobeQueryService() {
+							form.postgresPreset = database.AdobeQueryService
+						}
+					}
+					ui.Text(c, "Preset").TextColor(k.muted)
+					if ui.Select(c.Key("postgres-preset"), &form.postgresPreset, []string{string(database.PostgreSQL), database.AdobeQueryService}).FillWidth().Disabled(a.busy).Label("Connection preset").Changed() {
+						form.applyPostgresPreset()
+					}
 					connectionField(c, k, "Host", &form.config.Host, false)
 					ui.Row(c).Gap(12).Children(func() {
 						ui.Column(c).Grow(1).Children(func() { connectionField(c, k, "Database", &form.config.Database, false) })
@@ -245,8 +278,16 @@ func (a *App) connectionFormView(c *ui.Context, k palette, native bool) {
 					passwordRetention(c, k, form, a.busy)
 					ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 						ui.Text(c, "SSL mode").TextColor(k.muted)
-						ui.Select(c.Key("ssl-mode"), &form.config.SSLMode, []string{"verify-full", "verify-ca", "require", "prefer", "disable"}).Grow(1).Label("SSL mode")
+						modes := []string{"verify-full", "verify-ca", "require", "prefer", "disable"}
+						if form.config.IsAdobeQueryService() {
+							modes = modes[:3]
+						}
+						ui.Select(c.Key("ssl-mode"), &form.config.SSLMode, modes).Grow(1).Label("SSL mode")
 					})
+					if form.config.IsAdobeQueryService() {
+						ui.Checkbox(c.Key("adobe-auto-json"), &form.config.AdobeAutoJSON, "Return nested fields as JSON").Disabled(a.busy).
+							Tooltip("Apply Adobe auto_to_json to new query sessions so complex fields can expand in the result grid.")
+					}
 				case database.MySQL:
 					connectionField(c, k, "Host", &form.config.Host, false)
 					ui.Row(c).Gap(12).Children(func() {
@@ -315,7 +356,8 @@ func (a *App) connect(cfg database.Config) {
 	}
 	for _, session := range a.connectionSessions() {
 		if session.client != nil && session.connectionLabel() == name {
-			if !sameConnection(session.client.Settings(), cfg) {
+			current := session.client.Settings()
+			if !sameConnection(current, cfg) || current.AdobeAutoJSON != cfg.AdobeAutoJSON {
 				a.connectionForm.errorText = "Disconnect the existing connection before changing its settings, or use another name."
 				return
 			}
@@ -340,6 +382,11 @@ func (a *App) connect(cfg database.Config) {
 		a.connectionForm.errorText = configErr.Error()
 		return
 	}
+	query := a.reconnectQuery
+	if a.showQueryReconnect || query != nil && query.connection != name {
+		query = nil
+	}
+	a.reconnectQuery, a.showQueryReconnect = nil, false
 	changes := []credentialChange{}
 	if cfg.Engine == database.PostgreSQL || cfg.Engine == database.MySQL {
 		changes = append(changes, credentialChange{credentialKey(name, cfg), credential})
@@ -430,6 +477,7 @@ func (a *App) connect(cfg database.Config) {
 				a.errorText, a.status = err.Error(), "Connection failed"
 				a.output, a.hideResults = true, false
 				if cfg.Engine == database.PostgreSQL || cfg.Engine == database.MySQL {
+					a.reconnectQuery = query
 					a.connectionForm.credentialsOnly = true
 					a.connectionForm.config = cleanConfig
 					a.connectionForm.errorText = err.Error()
@@ -447,6 +495,9 @@ func (a *App) connect(cfg database.Config) {
 			target := a.installConnection(client, pipeline, schemas, name, cacheWarning)
 			target.metadata = cachedTables
 			target.loadExplorerCatalog(false)
+			if target == a {
+				target.resumeReconnectedQuery(query)
+			}
 			inspectionCtx := target.connectionContext()
 			go func() {
 				ctx, cancel := context.WithTimeout(inspectionCtx, 2*time.Minute)

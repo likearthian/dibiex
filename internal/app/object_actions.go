@@ -100,6 +100,13 @@ func escapeBigQuery(s string) string {
 
 func (a *App) schemaMenu(m *ui.Menu, s database.Schema, index int) {
 	engine := a.client.Engine()
+	if a.client.Settings().IsAdobeQueryService() {
+		if m.Item("Refresh").Disabled(a.busy || a.schemaIsLoading(s.ID())).Chosen() {
+			a.invalidateMetadata()
+			a.loadSchema(index, true)
+		}
+		return
+	}
 	if m.Item("Add table…").Disabled(a.busy).Chosen() {
 		if engine == database.PostgreSQL || engine == database.SQLite {
 			a.openTableDesigner(s.Name)
@@ -127,6 +134,16 @@ func (a *App) schemaMenu(m *ui.Menu, s database.Schema, index int) {
 
 func (a *App) tableMenu(m *ui.Menu, t database.Table) {
 	engine := a.client.Engine()
+	if a.client.Settings().IsAdobeQueryService() {
+		if m.Item("Open dataset").Disabled(a.busy).Chosen() {
+			a.openTableView(t)
+		}
+		if m.Item("Refresh").Disabled(a.busy).Chosen() {
+			a.invalidateMetadata()
+			a.inspectTable(t, true)
+		}
+		return
+	}
 	if engine == database.PostgreSQL && (t.Kind == "" || t.Kind == "Tables" || t.Kind == "Partitioned tables") {
 		a.postgresTableMenu(m, t)
 		return

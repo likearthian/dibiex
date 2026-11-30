@@ -5,21 +5,31 @@ import (
 	"fmt"
 
 	"dibiex/internal/database"
+	"github.com/egoist/mygo/ui"
 )
 
 // Each connection owns its clients, workers, editor tabs, results and catalog UI.
 // Sharing only workspace coordination keeps worker callbacks tied to their owner
 // even when another connection is selected.
 type connectionWorkspace struct {
-	resultSettings resultSettings
-	fileMenuID     string
-	fileMenuOpen   bool
-	sessions       []*App
-	active         *App
-	credentials    map[string]connectionCredential
-	queries        []savedQuery
-	queryStoreBusy bool
-	queriesLoaded  bool
+	tabScroll               ui.ScrollState
+	tabScrollTarget         float32
+	tabOverflow             bool
+	revealedTab             *queryTab
+	resultSettings          resultSettings
+	fileMenuID              string
+	fileMenuOpen            bool
+	sessions                []*App
+	active                  *App
+	credentials             map[string]connectionCredential
+	queries                 []savedQuery
+	queryStoreBusy          bool
+	queriesLoaded           bool
+	queryLibraryUnavailable bool
+	recovery                *queryRecovery
+	closeDraft              *workspaceTab
+	closeDraftError         string
+	showCloseDraft          bool
 }
 
 func (a *App) connectionSessions() []*App {
@@ -49,13 +59,16 @@ func (a *App) activateConnection() {
 		a.hideExplorer, a.hideSearch, a.themeMode = previous.hideExplorer, previous.hideSearch, previous.themeMode
 		a.showFiles, a.showInspector, a.filesDrawer = previous.showFiles, previous.showInspector, previous.filesDrawer
 		a.filesCollapsed, a.hideResults = previous.filesCollapsed, previous.hideResults
+		if a.version == "" {
+			a.version = previous.version
+		}
 	}
 	w.active = a
 }
 
 func (a *App) newConnectionSession() *App {
 	w := a.ensureWorkspace()
-	next := &App{connectionWorkspace: w, win: a.win, selected: -1, hideResults: true,
+	next := &App{connectionWorkspace: w, win: a.win, version: a.version, selected: -1, hideResults: true,
 		showFiles: a.showFiles, connections: a.connections, connectionStoreBusy: a.connectionStoreBusy}
 	w.sessions = append(w.sessions, next)
 	next.activateConnection()

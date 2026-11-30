@@ -30,7 +30,19 @@ func (a *App) bigQueryAuthentication(c *ui.Context, k palette) {
 	ui.Select(c.Key("bigquery-auth"), &f.config.BigQueryAuth, []string{database.BigQueryADC, database.BigQueryServiceAccount}).FillWidth().Disabled(a.busy).Label("Authentication")
 	switch f.config.BigQueryAuthMethod() {
 	case database.BigQueryADC:
-		ui.Text(c, "Uses existing Application Default Credentials. Test or connect to check them.").FontSize(11).TextColor(k.muted)
+		ui.Text(c, "Uses Application Default Credentials for BigQuery.").FontSize(11).TextColor(k.muted)
+		if !f.adcSigningIn && ui.Button(c, "Check ADC account").Disabled(a.busy).Clicked() {
+			f.adcDetails = ""
+			a.runBigQueryADCSetup("Checking ADC account…", false, func(ctx context.Context) (adcSetupResult, error) {
+				ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+				defer cancel()
+				details, err := database.CheckBigQueryADC(ctx)
+				return adcSetupResult{details: details}, err
+			})
+		}
+		if f.adcDetails != "" {
+			ui.Text(c, f.adcDetails).FontSize(11).TextColor(k.muted)
+		}
 		if supportsGoogleCloudSetup {
 			a.bigQueryADCSetup(c, k)
 		}
@@ -70,14 +82,14 @@ func (a *App) bigQueryADCSetup(c *ui.Context, k palette) {
 			label = "Check again"
 		}
 		if ui.Button(c, label).Disabled(a.busy).Clicked() {
-			a.runBigQueryADCSetup("Checking for Google Cloud CLI…", false, func(context.Context) (string, error) {
-				return findGoogleCloudCLI(), nil
+			a.runBigQueryADCSetup("Checking for Google Cloud CLI…", false, func(context.Context) (adcSetupResult, error) {
+				return adcSetupResult{cliChecked: true, path: findGoogleCloudCLI()}, nil
 			})
 		}
 		if f.adcChecked && f.gcloudPath == "" {
 			if ui.Button(c, "Download installer").Disabled(a.busy).Clicked() {
-				a.runBigQueryADCSetup("Opening Google’s installer download…", false, func(context.Context) (string, error) {
-					return "", openGoogleCloudInstaller()
+				a.runBigQueryADCSetup("Opening Google’s installer download…", false, func(context.Context) (adcSetupResult, error) {
+					return adcSetupResult{}, openGoogleCloudInstaller()
 				})
 			}
 		}
@@ -87,14 +99,21 @@ func (a *App) bigQueryADCSetup(c *ui.Context, k palette) {
 				f.errorText, f.infoText = err.Error(), ""
 				return
 			}
-			a.runBigQueryADCSetup("Complete Google sign-in in your browser…", true, func(ctx context.Context) (string, error) {
-				return path, loginGoogleCloudADC(ctx, path)
+			f.adcDetails = ""
+			a.runBigQueryADCSetup("Complete Google sign-in in your browser…", true, func(ctx context.Context) (adcSetupResult, error) {
+				return adcSetupResult{}, loginGoogleCloudADC(ctx, path)
 			})
 		}
 	})
 }
 
-func (a *App) runBigQueryADCSetup(status string, signIn bool, work func(context.Context) (string, error)) {
+type adcSetupResult struct {
+	cliChecked bool
+	path       string
+	details    string
+}
+
+func (a *App) runBigQueryADCSetup(status string, signIn bool, work func(context.Context) (adcSetupResult, error)) {
 	if a.busy || a.closed || a.win == nil {
 		return
 	}
@@ -105,7 +124,7 @@ func (a *App) runBigQueryADCSetup(status string, signIn bool, work func(context.
 	win := a.win
 	go func() {
 		defer cancel()
-		path, err := work(ctx)
+		result, err := work(ctx)
 		win.Update(func() {
 			if a.closed {
 				return
@@ -119,7 +138,7 @@ func (a *App) runBigQueryADCSetup(status string, signIn bool, work func(context.
 				f.infoText = "Google sign-in canceled."
 				return
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
+			if signIn && errors.Is(err, context.DeadlineExceeded) {
 				f.errorText = "Google sign-in timed out. Try again."
 				return
 			}
@@ -127,7 +146,12 @@ func (a *App) runBigQueryADCSetup(status string, signIn bool, work func(context.
 				f.errorText = err.Error()
 				return
 			}
-			f.adcChecked, f.gcloudPath = true, path
+			if result.cliChecked {
+				f.adcChecked, f.gcloudPath = true, result.path
+			}
+			if result.details != "" {
+				f.adcDetails = result.details
+			}
 			if signIn {
 				cfg, err := a.formConfig()
 				if err != nil {

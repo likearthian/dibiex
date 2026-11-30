@@ -15,8 +15,8 @@ import (
 
 func formatCell(value any) string {
 	text := formatCellText(value)
-	if len(text) > maxCellBytes {
-		text = strings.ToValidUTF8(text[:maxCellBytes], "") + "…"
+	if len(text) > MaxInteractiveCellBytes {
+		text = strings.ToValidUTF8(text[:MaxInteractiveCellBytes], "") + "…"
 	}
 	return text
 }
@@ -66,7 +66,7 @@ func cancelBigQueryOnError(ctx context.Context, job *bigquery.Job) {
 	_ = job.Cancel(cancelCtx)
 }
 func (c *Client) queryBigQuery(ctx context.Context, statement string) (out Result, err error) {
-	return c.queryBigQueryBounded(ctx, statement, MaxRows, maxCellBytes, maxResultBytes)
+	return c.queryBigQueryBounded(ctx, statement, MaxRows, MaxInteractiveCellBytes, maxResultBytes)
 }
 
 func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, maxRows, cellBytes, resultBytes int) (out Result, err error) {
@@ -83,6 +83,12 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 	}
 	rows.PageInfo().MaxSize = MaxRows + 1
 	for _, field := range rows.Schema {
+		if field.Type == bigquery.RecordFieldType && !field.Repeated && cellBytes == MaxInteractiveCellBytes {
+			if out.RecordFields == nil {
+				out.RecordFields = make(map[int][]ResultField)
+			}
+			out.RecordFields[len(out.Columns)] = bigQueryResultFields(field.Schema)
+		}
 		out.Columns = append(out.Columns, field.Name)
 		kind := string(field.Type)
 		if field.Repeated {
@@ -106,7 +112,7 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 		}
 		row := make([]string, len(values))
 		for i, v := range values {
-			if cellBytes == maxCellBytes {
+			if cellBytes == MaxInteractiveCellBytes {
 				row[i] = formatCell(v)
 			} else {
 				if v == nil {
@@ -126,6 +132,20 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 		}
 		out.Rows = append(out.Rows, row)
 	}
+}
+
+func bigQueryResultFields(schema bigquery.Schema) []ResultField {
+	fields := make([]ResultField, 0, len(schema))
+	for _, source := range schema {
+		field := ResultField{Name: source.Name, Type: string(source.Type)}
+		if source.Repeated {
+			field.Type += "[]"
+		} else if source.Type == bigquery.RecordFieldType {
+			field.Fields = bigQueryResultFields(source.Schema)
+		}
+		fields = append(fields, field)
+	}
+	return fields
 }
 func (c *Client) bigQueryTables(ctx context.Context, schema Schema) ([]Table, error) {
 	var out []Table

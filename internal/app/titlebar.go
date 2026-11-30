@@ -51,25 +51,26 @@ func (a *App) titleBar(c *ui.Context, k palette) {
 			a.toggleFilesPane(c)
 		}
 		ui.Spacer(c).MinWidth(12)
-		toolbarAction(c, k, "theme", "Appearance", k.muted).PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("Dark theme").Chosen() {
-				a.themeMode = "dark"
-				if a.win != nil {
-					mygo.Theme.SetSource(mygo.ThemeDark)
-				}
-			}
-			if m.Item("Light theme").Chosen() {
-				a.themeMode = "light"
-				if a.win != nil {
-					mygo.Theme.SetSource(mygo.ThemeLight)
-				}
-			}
-		})
+		a.themeToggle(c, k)
 		if toolbarAction(c, k, "settings", "Settings", k.muted).Disabled(a.win == nil).Clicked() {
 			a.openResultSettings()
 		}
 		a.windowControls(c, k)
 	})
+}
+
+func (a *App) themeToggle(c *ui.Context, k palette) {
+	icon, label, mode, source := "moon", "Switch to dark theme", "dark", mygo.ThemeDark
+	if c.Theme().Dark {
+		icon, label, mode, source = "sun", "Switch to light theme", "light", mygo.ThemeLight
+	}
+	if toolbarAction(c.Key("theme-toggle"), k, icon, label, k.text).Clicked() {
+		a.themeMode = mode
+		if a.win != nil {
+			mygo.Theme.SetSource(source)
+		}
+		c.Invalidate()
+	}
 }
 
 func titleBarRow(c *ui.Context, k palette) ui.Element {
@@ -78,10 +79,7 @@ func titleBarRow(c *ui.Context, k palette) ui.Element {
 	if bar.Left != 0 {
 		left = bar.Left + 14
 	}
-	background := k.header
-	if c.Vibrancy() {
-		background = ui.Transparent
-	}
+	background := chromeBackground(c, k.header)
 	return ui.Row(c).FillWidth().Height(44).Shrink(0).Padding(0, max(bar.Right, 10), 0, left).Gap(8).AlignItems(ui.Center).Background(background).DragWindow()
 }
 

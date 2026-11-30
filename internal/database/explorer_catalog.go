@@ -22,7 +22,7 @@ type ExplorerCatalog struct {
 // It performs bounded reads and belongs on a worker, never in a render callback.
 func (c *Client) ExplorerObjects(ctx context.Context) (ExplorerCatalog, error) {
 	out := ExplorerCatalog{Version: 1, Engine: c.Engine(), Database: c.Scope(), FetchedAt: time.Now().UTC()}
-	if c.Engine() != PostgreSQL {
+	if !c.SupportsPostgreSQLTools() {
 		return out, nil
 	}
 	schemaFilter := ` n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' `

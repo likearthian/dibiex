@@ -6,6 +6,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -13,11 +15,30 @@ import (
 )
 
 type resultPreferences struct {
-	Density       string
-	Font          string
-	HideGridLines bool
-	MarkEmpty     bool
-	ShowControls  bool
+	EditorFontSize   string `json:",omitempty"`
+	Density          string
+	Font             string
+	HideGridLines    bool
+	MarkEmpty        bool
+	ShowControls     bool
+	NumberSeparators string `json:",omitempty"`
+	DecimalPlaces    string `json:",omitempty"`
+}
+
+const defaultEditorFontSize = "13"
+
+var editorFontSizes = []string{"10", "11", "12", defaultEditorFontSize, "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24"}
+
+func (p resultPreferences) editorFontSizeOption() string {
+	if slices.Contains(editorFontSizes, p.EditorFontSize) {
+		return p.EditorFontSize
+	}
+	return defaultEditorFontSize
+}
+
+func (p resultPreferences) editorFontSize() float32 {
+	size, _ := strconv.Atoi(p.editorFontSizeOption())
+	return float32(size)
 }
 
 type resultSettings struct {
@@ -127,6 +148,8 @@ func (a *App) openResultSettings() {
 		if !initialized && !s.loading && !s.saving {
 			draft, initialized = s.current, true
 		}
+		draft.EditorFontSize = draft.editorFontSizeOption()
+		draft.normalizeNumberFormat()
 		if draft.Density == "" {
 			draft.Density = "Standard"
 		}
@@ -139,6 +162,10 @@ func (a *App) openResultSettings() {
 		}
 		ui.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(10).Children(func() {
+				ui.Text(c, "SQL editor").FontSize(20)
+				ui.Text(c, "Font size").FontSize(12)
+				ui.Select(c.Key("editor-font-size"), &draft.EditorFontSize, editorFontSizes).Label("SQL editor font size").FillWidth()
+				ui.Divider(c)
 				ui.Text(c, "Result table").FontSize(20)
 				ui.Text(c, "Appearance").FontSize(14)
 				ui.Text(c, "Row density").FontSize(12)
@@ -150,6 +177,10 @@ func (a *App) openResultSettings() {
 				ui.Text(c, "Data formatting").FontSize(14)
 				ui.Checkbox(c, &draft.MarkEmpty, "Mark empty strings as ⟨empty⟩")
 				ui.Checkbox(c, &draft.ShowControls, "Show tabs, line breaks, and backslashes as escapes")
+				ui.Text(c, "Number separators").FontSize(12)
+				ui.Select(c.Key("number-separators"), &draft.NumberSeparators, resultNumberSeparators).Label("Number separators").FillWidth()
+				ui.Text(c, "Decimal places").FontSize(12)
+				ui.Select(c.Key("decimal-places"), &draft.DecimalPlaces, resultDecimalPlaces).Label("Decimal places").FillWidth()
 				ui.Text(c, "Formatting applies to the display. Copy and export use the original values.").FontSize(12)
 				if s.error != "" {
 					ui.Text(c, s.error).FontSize(12)
@@ -187,8 +218,8 @@ func (a *App) saveResultSettings(s *resultSettings, prefs resultPreferences) {
 			if err == nil {
 				s.current = prefs
 			} else {
-				s.error = "Could not save result table settings."
-				log.Printf("Save result settings: %v", err)
+				s.error = "Could not save settings."
+				log.Printf("Save settings: %v", err)
 			}
 			if s.window != nil {
 				s.window.Update(func() {})

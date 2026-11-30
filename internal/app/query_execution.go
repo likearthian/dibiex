@@ -2,9 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
-	"database/sql/driver"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -30,6 +27,8 @@ type queryExecution struct {
 	output                      bool
 }
 
+const querySessionProbeIdle = time.Minute
+
 func (a *App) storeQueryView(tab *queryTab) {
 	if tab == nil {
 		return
@@ -50,6 +49,9 @@ func (a *App) loadQueryView(tab *queryTab) {
 	a.result, a.status, a.errorText = e.result, e.status, e.errorText
 	a.grid, a.selected, a.page, a.output = e.grid, e.selected, e.page, e.output
 	a.executionSQL, a.executionLine = e.sql, e.line
+	if row := a.inspectorResult; row != nil && (row.snapshot != e.activeResult || e.selected < 0) {
+		a.inspectorResult = nil
+	}
 }
 
 func (a *App) queryBusy() bool {
@@ -107,7 +109,7 @@ func (a *App) startQuery(query string, write bool) {
 		return
 	}
 	timeout := 30 * time.Second
-	if a.client.Engine() == database.BigQuery {
+	if a.client.Engine() == database.BigQuery || a.client.Settings().IsAdobeQueryService() {
 		timeout = 2 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(a.connectionContext(), timeout)
@@ -119,8 +121,9 @@ func (a *App) startQuery(query string, write bool) {
 	}
 	a.loadQueryView(tab)
 	client, win, pipeline, session := a.client, a.win, a.introspector, tab.session
+	probeSession := session != nil && time.Since(tab.sessionUsedAt) >= querySessionProbeIdle
 	projects := a.connectionSettings().BigQueryProjects()
-	useCursor := tab.cursorFetch && !write && client.Engine() == database.PostgreSQL && postgresCursorQuery(query)
+	useCursor := tab.cursorFetch && !write && client.SupportsPostgreSQLTools() && postgresCursorQuery(query)
 	started, line := e.started, e.line
 	browse := tab.tableView != nil
 	done := make(chan struct{})
@@ -142,8 +145,11 @@ func (a *App) startQuery(query string, write bool) {
 		var result database.Result
 		var cursor *database.PostgreSQLCursor
 		var err error
+		reconnected := false
 		if session == nil {
-			session, err = client.NewQuerySession(ctx)
+			session, err = client.NewInteractiveQuerySession(ctx)
+		} else if probeSession {
+			session, reconnected, err = session.CheckInteractiveSession(ctx)
 		}
 		if err == nil {
 			if write {
@@ -154,7 +160,11 @@ func (a *App) startQuery(query string, write bool) {
 				result, err = session.Query(ctx, query)
 			}
 		}
-		if browse || errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) {
+		lostSession := session != nil && database.IsSQLSessionClosed(err)
+		if lostSession && ctx.Err() == nil {
+			err = fmt.Errorf("%w\nThe query session ended. The next execution opens a new session.", err)
+		}
+		if browse || lostSession {
 			if session != nil {
 				session.Close()
 			}
@@ -194,11 +204,18 @@ func (a *App) startQuery(query string, write bool) {
 				return
 			}
 			tab.session = session
+			tab.sessionUsedAt = time.Now()
 			if session == nil {
 				tab.querySchemas = nil
 			}
 			target := tab.execution.pendingResult
 			a.finishTabQuery(tab, result, err, query, write, line, elapsed, schemaErr)
+			if reconnected && err == nil {
+				tab.execution.status += " · reconnected"
+				if a.currentEditor() == tab {
+					a.status = tab.execution.status
+				}
+			}
 			if err == nil && target != nil {
 				target.cursor = cursor
 			}
@@ -242,6 +259,7 @@ func (a *App) finishTabQuery(tab *queryTab, result database.Result, err error, q
 		}
 	} else {
 		target.view = resultView{}
+		target.flat, target.showFlat = nil, false
 		target.result, target.selected, target.page, target.grid, target.sql = result, -1, 0, ui.ListState{}, query
 		if e.activeResult == target {
 			e.result, e.selected, e.page, e.grid = result, -1, 0, ui.ListState{}

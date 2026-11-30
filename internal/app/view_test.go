@@ -9,6 +9,40 @@ import (
 	"testing"
 )
 
+func TestLightThemeRetainsVibrancyOnWindowChrome(t *testing.T) {
+	a := &App{themeMode: "light", hideExplorer: true, hideResults: true}
+	view := ui.NewTester(a.view, 1000, 700)
+	view.SetVibrancy(true)
+	frame := view.Image()
+	if got := frame.RGBAAt(120, 8); got.A != 0 {
+		t.Errorf("title bar must expose the native backdrop, got %v", got)
+	}
+	if got := frame.RGBAAt(960, 690); got.A != 0 {
+		t.Errorf("workspace chrome must expose the native backdrop, got %v", got)
+	}
+}
+
+func TestResultsDividerCanBeDraggedAcrossItsWidth(t *testing.T) {
+	a := &App{hideExplorer: true, editorPercent: 55}
+	a.addQuery("SELECT 1")
+	view := ui.NewTester(a.view, 1000, 700)
+	divider, ok := view.Find("Resize editor and results")
+	if !ok || divider.H < 14 || divider.W < 500 {
+		t.Fatalf("results divider has an insufficient drag target: %+v", divider)
+	}
+	x, y := divider.X+divider.W-20, divider.Y+3
+	view.Move(x, y)
+	if view.Cursor() != ui.CursorResizeRow {
+		t.Fatalf("cursor over results divider = %v, want row resize", view.Cursor())
+	}
+	view.Press(x, y)
+	view.Move(x, y-48)
+	view.Release(x, y-48)
+	if a.editorPercent >= 55 {
+		t.Fatalf("dragging the divider up did not enlarge results: editor share %v", a.editorPercent)
+	}
+}
+
 func TestWorkspaceNavigation(t *testing.T) {
 	a := &App{connection: "Demo workspace", status: "Ready", query: "SELECT * FROM projects;", schemas: []database.Schema{{Name: "main", Loaded: true, Tables: []database.Table{{Schema: "main", Name: "projects"}, {Schema: "main", Name: "tasks"}}}}, selected: -1, explorerWidth: 250, editorPercent: 55,
 		result: database.Result{Columns: []string{"name", "value"}, Rows: [][]string{{"Example", "NULL"}, {"Attachment", "[BLOB: 4 bytes]"}}}}
@@ -107,6 +141,32 @@ func TestConnectionDialog(t *testing.T) {
 	}
 	if a.showConnection || a.connectionForm.config.Password != "" {
 		t.Fatal("cancel must dismiss form and clear password")
+	}
+}
+
+func TestAdobeConnectionPresetUsesPostgreSQL(t *testing.T) {
+	a := &App{}
+	a.open()
+	v := ui.NewTester(a.view, 1180, 780)
+	if err := v.Click("Connection preset"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Click(database.AdobeQueryService); err != nil {
+		t.Fatal(err)
+	}
+	cfg := a.connectionForm.config
+	if cfg.Engine != database.PostgreSQL || !cfg.AdobePreset || !cfg.AdobeAutoJSON || cfg.Port != "80" || cfg.SSLMode != "require" || cfg.Host != "" || cfg.Database != "" || cfg.User != "" {
+		t.Fatal("Adobe preset did not apply its PostgreSQL defaults")
+	}
+	cfg.Host, cfg.Database, cfg.User = "example.platform-query.adobe.io", "sandbox:all", "example@AdobeOrg"
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	key := credentialKey("Adobe", cfg)
+	cfg.AdobePreset = false
+	cfg.AdobeAutoJSON = false
+	if !cfg.IsAdobeQueryService() || credentialKey("Adobe", cfg) != key {
+		t.Fatal("existing Adobe connections or credentials would be lost")
 	}
 }
 

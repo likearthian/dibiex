@@ -17,6 +17,7 @@ type Column struct {
 	Fields                                                        []Column
 	References                                                    []ColumnReference
 	Properties                                                    []Property
+	SparkType                                                     *Property `json:",omitempty"`
 }
 
 type ColumnReference struct {
@@ -61,6 +62,9 @@ type TableMetadata struct {
 func sqlLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 func (c *Client) TableMetadata(ctx context.Context, t Table) (out TableMetadata, err error) {
+	if c.config.IsAdobeQueryService() {
+		return c.adobeTableMetadata(ctx, t)
+	}
 	if c.Engine() == BigQuery {
 		return c.bigQueryMetadata(ctx, t)
 	}
@@ -74,6 +78,16 @@ func (c *Client) TableMetadata(ctx context.Context, t Table) (out TableMetadata,
 			out.Partition = t.Partition
 			out.Clustering = t.Clustering
 			err = c.enrichMetadata(ctx, t, &out)
+			if c.Engine() == PostgreSQL && missingColumnDescription(err) {
+				out.DDL = ""
+				out.Note = "Basic column metadata is available. This server did not expose the PostgreSQL catalog function required for extended metadata."
+				out.section("columns", "partial", out.Note)
+				for _, section := range []string{"indexes", "partitions", "constraints", "triggers", "policies", "privileges", "rules", "properties"} {
+					out.section(section, "unavailable", out.Note)
+				}
+				err = ctx.Err()
+				return
+			}
 			if err == nil {
 				c.completeTableProperties(ctx, t, &out)
 				err = ctx.Err()
@@ -179,4 +193,27 @@ func (c *Client) TableMetadata(ctx context.Context, t Table) (out TableMetadata,
 		return out, fmt.Errorf("column metadata exceeds the display limit")
 	}
 	return out, nil
+}
+
+func (c *Client) adobeTableMetadata(ctx context.Context, t Table) (TableMetadata, error) {
+	result, err := c.catalogQuery(ctx, "SELECT * FROM "+t.Reference(PostgreSQL)+" WHERE 1=0")
+	if err != nil {
+		return TableMetadata{}, err
+	}
+	if len(result.Columns) > CatalogLimit {
+		return TableMetadata{}, fmt.Errorf("column metadata exceeds the display limit")
+	}
+	out := TableMetadata{Kind: t.Kind, RowEstimate: "Unavailable", FetchedAt: time.Now().UTC(),
+		Note: "Adobe Query Service exposes column names and wire types through a zero-row query."}
+	for i, name := range result.Columns {
+		typ := result.ColumnTypes[i]
+		out.Columns = append(out.Columns, Column{Name: name, Type: typ, NativeType: typ, Ordinal: i + 1})
+	}
+	out.section("columns", "partial", out.Note)
+	c.loadAdobeColumnTypes(ctx, t, &out)
+	out.FetchedAt = time.Now().UTC()
+	for _, section := range []string{"indexes", "partitions", "constraints", "triggers", "policies", "privileges", "rules", "properties"} {
+		out.section(section, "unsupported", "PostgreSQL table properties are unavailable for Adobe Query Service datasets.")
+	}
+	return out, ctx.Err()
 }

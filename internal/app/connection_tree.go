@@ -29,7 +29,7 @@ func (a *App) engineLabel() string {
 	if !a.hasConnection() {
 		return "No connection"
 	}
-	return string(a.client.Engine())
+	return a.client.Settings().EngineLabel()
 }
 
 func (a *App) connectionConnecting(name string) bool {
@@ -76,7 +76,7 @@ func (a *App) connectionRoots(c *ui.Context, k palette) {
 			} else {
 				ui.Icon(c, controlIcon("chevron-right")).Size(12, 12).TextColor(k.muted)
 			}
-			databaseIcon(c, k, saved.Config.Engine)
+			databaseIcon(c, k, saved.Config)
 			ui.Text(c, saved.Name).SingleLine().Grow(1).MinWidth(0).TextColor(k.muted)
 			objectActions(c, k, row, saved.Name, func(m *ui.Menu) { a.savedConnectionMenu(m, saved) })
 		})
@@ -91,6 +91,7 @@ func (a *App) connectionRoots(c *ui.Context, k palette) {
 }
 
 func (a *App) disconnectConnection() <-chan error {
+	a.reconnectQuery, a.showQueryReconnect = nil, false
 	a.catalogPicker = catalogPicker{}
 	a.showBigQueryProject = false
 	a.connecting = false
@@ -135,6 +136,8 @@ func (a *App) disconnectConnection() <-chan error {
 	a.treeClosed, a.fieldOpen, a.schemaErrors, a.schemaLoading = nil, nil, nil, nil
 	a.tableSectionsOpen, a.propertyOpen = nil, nil
 	a.result, a.grid, a.selected, a.page = database.Result{}, ui.ListState{}, -1, 0
+	a.closeResultCell()
+	a.clearResultInspector()
 	a.started = time.Time{}
 	a.status = "No active connection"
 	done := make(chan error, 1)

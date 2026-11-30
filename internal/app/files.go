@@ -6,7 +6,12 @@ import (
 )
 
 func (a *App) editorTab(c *ui.Context, k palette, t *queryTab, active bool) ui.Element {
-	row := ui.Row(c.Key(fmt.Sprintf("query-tab:%p:%d", a, t.id))).Height(30).Padding(0, 9).Gap(6).Radius(5).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.consoleLabel(t.name)).Tooltip(t.name + " · " + a.workspaceName())
+	unsaved := t.unsaved()
+	tooltip := t.name + " · " + a.workspaceName()
+	if unsaved {
+		tooltip += " · Unsaved changes"
+	}
+	row := ui.Row(c.Key(fmt.Sprintf("query-tab:%p:%d", a, t.id))).Height(30).Padding(0, 9).Gap(6).Radius(5).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(a.consoleLabel(t.name)).Tooltip(tooltip)
 	if active {
 		row.Background(k.header).Border(1, k.border)
 	} else if row.Hovered() {
@@ -17,9 +22,9 @@ func (a *App) editorTab(c *ui.Context, k palette, t *queryTab, active bool) ui.E
 		if t.tableView != nil {
 			ui.Icon(c, controlIcon("table")).Size(15, 15).TextColor(k.muted)
 		} else if a.hasConnection() {
-			databaseIcon(c, k, a.client.Engine())
+			databaseIcon(c, k, a.client.Settings())
 		} else if a.lastConnection != nil {
-			databaseIcon(c, k, a.lastConnection.Config.Engine)
+			databaseIcon(c, k, a.lastConnection.Config)
 		} else {
 			ui.Icon(c, controlIcon("console")).Size(15, 15).TextColor(k.muted)
 		}
@@ -33,9 +38,12 @@ func (a *App) editorTab(c *ui.Context, k palette, t *queryTab, active bool) ui.E
 		}
 		if row.Hovered() {
 			if toolbarAction(c, k, "x", "Close tab "+a.consoleLabel(t.name), k.muted).Size(18, 18).Clicked() {
-				a.closeTab(t)
-				closed = true
+				closed = a.requestCloseTab(t)
 			}
+		} else if unsaved {
+			ui.Row(c).Size(18, 18).Center().Children(func() {
+				ui.Text(c, "●").Label("Unsaved changes").FontSize(9).TextColor(k.accent)
+			})
 		} else {
 			ui.Box(c).Size(18, 18)
 		}

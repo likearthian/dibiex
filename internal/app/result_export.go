@@ -81,7 +81,9 @@ func (a *App) openResultExport(snapshot *queryResultTab, rows, columns []int) {
 	if snapshot != nil {
 		f.source += fmt.Sprintf(" · Result %d", snapshot.id)
 		f.data.SQL = snapshot.sql
-		f.filter, f.filterScope = snapshot.view.filter, snapshot.view.scope
+		if snapshot.flattenedGridResult() == nil {
+			f.filter, f.filterScope = snapshot.view.filter, snapshot.view.scope
+		}
 	}
 	for _, col := range columns {
 		f.data.Columns = append(f.data.Columns, a.result.Columns[col])

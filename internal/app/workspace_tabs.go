@@ -1,5 +1,80 @@
 package app
 
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func (w *connectionWorkspace) scrollQueryTabs(c *ui.Context, delta float32, precise bool) {
+	scroll := &w.tabScroll
+	animation := ui.Animation{Spring: ui.SpringOptions{Duration: 320 * time.Millisecond}}
+	target := scroll.X
+	switch {
+	case precise && !scroll.Scrolling():
+		scroll.X = min(max(target+delta, 0), scroll.MaxX)
+		c.Invalidate()
+		return
+	case precise:
+		// An ongoing wheel glide must yield to the trackpad's own motion.
+		animation = ui.Animation{Duration: time.Nanosecond}
+	case scroll.Scrolling():
+		// Add rapid wheel notches to the destination while preserving velocity.
+		target = min(w.tabScrollTarget, scroll.MaxX)
+	}
+	w.tabScrollTarget = min(max(target+delta, 0), scroll.MaxX)
+	scroll.ScrollTo(w.tabScrollTarget, 0, animation)
+	c.Invalidate()
+}
+
+func (a *App) queryTabStrip(c *ui.Context, k palette, w *connectionWorkspace) {
+	const arrowWidth = 28
+	const arrowSpace = 2 * (arrowWidth + 4) // Includes the header gap beside each arrow.
+	const scrollStep = 160
+	scroll := &w.tabScroll
+	overflow := w.tabOverflow
+	if overflow && toolbarAction(c.Key("query-tabs-left"), k, "chevron-right", "Scroll query tabs left", k.muted).
+		Width(arrowWidth).Rotate(180).Disabled(scroll.X <= 0).Clicked() {
+		w.scrollQueryTabs(c, -scrollStep, false)
+	}
+	selected := a.currentEditor()
+	reveal := selected != w.revealedTab
+	w.revealedTab = selected
+	ui.ScrollHorizontal(c.Key("query-tabs")).TrackScroll(scroll).Scrollbars(false).Grow(1).MinWidth(0).Height(40).Label("Query tabs").
+		DrawOver(func(_ *ui.Painter, _ ui.Rect) {
+			// Compare against the space available before reserving the arrows,
+			// so their own width cannot keep them visible after the tabs fit.
+			reserved := float32(0)
+			if overflow {
+				reserved = arrowSpace
+			}
+			if next := scroll.MaxX > reserved; next != overflow {
+				w.tabOverflow = next
+				if next && reveal {
+					w.revealedTab = nil
+				}
+				c.Invalidate()
+			}
+		}).Children(func() {
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			for _, ref := range a.workspaceTabs() {
+				active := ref.owner == a && ref.tab == selected
+				tab := ref.owner.editorTab(c, k, ref.tab, active)
+				if active && reveal {
+					tab.ScrollIntoView()
+				}
+				if tab.Clicked() {
+					ref.owner.selectQueryTab(ref.index)
+				}
+			}
+		})
+	})
+	if overflow && toolbarAction(c.Key("query-tabs-right"), k, "chevron-right", "Scroll query tabs right", k.muted).
+		Width(arrowWidth).Disabled(scroll.X >= scroll.MaxX).Clicked() {
+		w.scrollQueryTabs(c, scrollStep, false)
+	}
+}
+
 type workspaceTab struct {
 	owner *App
 	tab   *queryTab
@@ -70,6 +145,70 @@ func (a *App) selectQueryTab(index int) {
 func (a *App) closeQueryTab() {
 	if t := a.currentEditor(); t != nil {
 		a.closeTab(t)
+	}
+}
+
+func (a *App) requestCloseTab(tab *queryTab) bool {
+	if !tab.unsaved() {
+		a.closeTab(tab)
+		return true
+	}
+	w := a.ensureWorkspace()
+	w.closeDraft = &workspaceTab{owner: a, tab: tab}
+	w.closeDraftError = ""
+	w.showCloseDraft = true
+	return false
+}
+
+func (a *App) closeDraftModal(c *ui.Context, k palette) {
+	w := a.ensureWorkspace()
+	target := w.closeDraft
+	if target == nil {
+		return
+	}
+	if !w.showCloseDraft {
+		if !w.queryStoreBusy {
+			w.closeDraft = nil
+			return
+		}
+		w.showCloseDraft = true
+	}
+	ui.Modal(c.Key("close-query-draft"), &w.showCloseDraft, func() {
+		ui.Column(c).Width(360).Gap(12).Children(func() {
+			ui.Text(c, "Save changes before closing?").FontSize(17).FontWeight(600).TextColor(k.text)
+			ui.Text(c, target.tab.name).TextColor(k.muted)
+			if w.closeDraftError != "" {
+				ui.Text(c, w.closeDraftError).FontSize(11).TextColor(k.danger)
+			}
+			busy := w.queryStoreBusy
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c, "Cancel").Disabled(busy).Clicked() {
+					w.closeDraft = nil
+				}
+				if ui.Button(c, "Discard").Disabled(busy).Clicked() {
+					w.closeDraft = nil
+					target.owner.closeTab(target.tab)
+				}
+				if ui.PrimaryButton(c, "Save").Disabled(busy).Clicked() {
+					w.closeDraftError = ""
+					if target.tab.savedID == "" && target.tab.filePath == "" {
+						w.closeDraft = nil
+					}
+					target.owner.saveQuery(target.tab, func() {
+						if w.closeDraft == target {
+							w.closeDraft = nil
+						}
+						if !target.tab.unsaved() {
+							target.owner.closeTab(target.tab)
+						}
+					})
+				}
+			})
+		})
+	})
+	if !w.showCloseDraft && !w.queryStoreBusy && w.closeDraft == target {
+		w.closeDraft = nil
 	}
 }
 

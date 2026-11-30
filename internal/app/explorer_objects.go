@@ -23,7 +23,7 @@ func (a *App) explorerOffset() float32 {
 }
 
 func (a *App) loadExplorerCatalog(force bool) {
-	if a.client == nil || a.win == nil || a.client.Engine() != database.PostgreSQL || a.explorerLoading {
+	if a.client == nil || a.win == nil || !a.client.SupportsPostgreSQLTools() || a.explorerLoading {
 		return
 	}
 	a.explorerLoading = true
@@ -66,8 +66,12 @@ func (a *App) loadExplorerCatalog(force bool) {
 }
 
 func (a *App) extendedCatalogMenu(m *ui.Menu) {
-	if m.Item("Refresh").Disabled(a.explorerLoading || a.client == nil).Chosen() {
-		a.loadExplorerCatalog(true)
+	if m.Item("Refresh").Disabled(a.busy || a.explorerLoading || a.client == nil).Chosen() {
+		if a.client.SupportsPostgreSQLTools() {
+			a.loadExplorerCatalog(true)
+		} else {
+			a.refreshCatalog()
+		}
 	}
 	if m.Item("New SQL console").Chosen() {
 		a.addQuery("")

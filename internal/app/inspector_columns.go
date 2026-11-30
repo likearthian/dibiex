@@ -9,9 +9,10 @@ import (
 )
 
 type columnInspection struct {
-	Table  database.Table
-	Path   []string
-	Column database.Column
+	Table     database.Table
+	Path      []string
+	Column    database.Column
+	sparkOpen map[string]bool
 }
 
 func columnTreeKey(table database.Table, path []string) string {
@@ -19,6 +20,7 @@ func columnTreeKey(table database.Table, path []string) string {
 }
 
 func (a *App) inspectColumn(table database.Table, path []string, col database.Column) {
+	a.clearResultInspector()
 	a.inspectorColumn = &columnInspection{Table: table, Path: append([]string(nil), path...), Column: col}
 	a.inspectorObject = nil
 	a.inspectorDefinition = nil
@@ -77,7 +79,7 @@ func (a *App) columnInspector(c *ui.Context, k palette) {
 		return
 	}
 	inspectorHeading(c, k, col.Name, "Column", inspectorContext(table.Label(), col.Type), columnTypeIcon(col), "Inspected column "+name, func() {
-		if len(selected.Path) == 1 && editablePostgreSQLTable(a.client.Engine(), table) {
+		if len(selected.Path) == 1 && a.client.SupportsPostgreSQLTools() && editablePostgreSQLTable(a.client.Engine(), table) {
 			if toolbarAction(c, k, "settings", "Edit column", k.muted).Disabled(a.client == nil).Clicked() {
 				a.openColumnEditor(table, col.Name)
 			}
@@ -110,18 +112,26 @@ func (a *App) columnInspector(c *ui.Context, k palette) {
 			if defaultValue == "" {
 				defaultValue = "None"
 			}
-			fields := []struct{ label, value string }{{"Name", col.Name}, {"Data type", col.Type}, {"Nullable", col.Nullable}, {"Default", defaultValue}, {"Mode", col.Mode}, {"Primary key", yesNo(col.PrimaryKey)}, {"Foreign key", yesNo(col.ForeignKey)}, {"Generated", col.Generated}, {"Identity", col.Identity}, {"Collation", col.Collation}}
-			if col.NativeType != "" && col.NativeType != col.Type {
-				fields = append(fields, struct{ label, value string }{"Native type", col.NativeType})
+			type field struct{ label, value string }
+			dataType := col.Type
+			if col.SparkType != nil {
+				dataType = col.SparkType.Value
+			}
+			fields := []field{{"Name", col.Name}, {"Data type", dataType}}
+			if !a.client.Settings().IsAdobeQueryService() {
+				fields = append(fields, field{"Nullable", col.Nullable}, field{"Default", defaultValue}, field{"Mode", col.Mode}, field{"Primary key", yesNo(col.PrimaryKey)}, field{"Foreign key", yesNo(col.ForeignKey)}, field{"Generated", col.Generated}, field{"Identity", col.Identity}, field{"Collation", col.Collation})
+			}
+			if col.NativeType != "" && col.NativeType != dataType {
+				fields = append(fields, field{"Native type", col.NativeType})
 			}
 			if col.Ordinal > 0 {
-				fields = append(fields, struct{ label, value string }{"Position", fmt.Sprint(col.Ordinal)})
+				fields = append(fields, field{"Position", fmt.Sprint(col.Ordinal)})
 			}
 			if col.Partitioning {
-				fields = append(fields, struct{ label, value string }{"Partitioning", "Yes"})
+				fields = append(fields, field{"Partitioning", "Yes"})
 			}
 			if col.ClusteringOrdinal > 0 {
-				fields = append(fields, struct{ label, value string }{"Clustering", fmt.Sprint(col.ClusteringOrdinal)})
+				fields = append(fields, field{"Clustering", fmt.Sprint(col.ClusteringOrdinal)})
 			}
 			for _, field := range fields {
 				if field.value == "" {
@@ -131,6 +141,19 @@ func (a *App) columnInspector(c *ui.Context, k palette) {
 					inspectorCode(c, k, "Default", col.Default)
 				} else {
 					inspectorField(c, k, field.label, field.value)
+				}
+			}
+			if col.SparkType != nil {
+				inspectorSection(c, k, "Spark type")
+				if selected.sparkOpen == nil {
+					selected.sparkOpen = map[string]bool{}
+				}
+				expandableValueTree(c, k, []database.Property{*col.SparkType}, selected.sparkOpen, "spark-type", 0, nil)
+			}
+			if m, ok := a.metadata[table.ID()]; ok && len(selected.Path) == 1 {
+				state := m.Sections["spark-types"]
+				if state.State == "unavailable" || (col.SparkType == nil && state.State == "partial") {
+					ui.Text(c, state.Message).FontSize(11).TextColor(k.muted)
 				}
 			}
 			if col.Description != "" {

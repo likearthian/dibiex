@@ -10,6 +10,12 @@ const sidePanelGap float32 = 8
 
 func (a *App) view(c *ui.Context) {
 	if a.connectionWorkspace != nil {
+		if recovery := a.connectionWorkspace.recovery; recovery != nil && recovery.loading {
+			ui.Column(c).Fill().Center().Children(func() {
+				ui.Text(c, "Restoring query tabs…")
+			})
+			return
+		}
 		a = a.connectionWorkspace.active
 	}
 	a.workspaceView(c)
@@ -17,6 +23,7 @@ func (a *App) view(c *ui.Context) {
 		a = a.connectionWorkspace.active
 	}
 	a.syncConnectionWindow()
+	a.observeQueryRecovery()
 }
 
 func (a *App) workspaceView(c *ui.Context) {
@@ -50,15 +57,16 @@ func (a *App) workspaceView(c *ui.Context) {
 		}
 		owner.pendingToasts = nil
 	}
-	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) && !a.queryBusy() && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
+	closePrompt := a.ensureWorkspace().closeDraft != nil || a.showQueryReconnect
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) && !closePrompt && !a.queryBusy() && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
 		a.openQueryExport()
-	} else if c.Shortcut(ui.Cmd, ui.KeyEnter) && !a.queryBusy() && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
+	} else if c.Shortcut(ui.Cmd, ui.KeyEnter) && !closePrompt && !a.queryBusy() && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
 		a.run(false)
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyO) && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
+	if c.Shortcut(ui.Cmd, ui.KeyO) && !closePrompt && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
 		a.open()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyS) && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
+	if c.Shortcut(ui.Cmd, ui.KeyS) && !closePrompt && !a.showBigQueryProject && !a.showConnection && !a.showCreateTable && !a.showQueryName && !a.showTableAction && !a.showTableData && !a.showTableERD && !a.showResultExport && !a.showQueryParams {
 		a.saveQueryDialog(a.currentEditor())
 	}
 	if c.Shortcut(ui.Alt, ui.Key1) {
@@ -67,10 +75,7 @@ func (a *App) workspaceView(c *ui.Context) {
 	if c.Shortcut(ui.Alt, ui.Key8) {
 		a.hideResults = !a.hideResults
 	}
-	chrome := k.bg
-	if c.Vibrancy() {
-		chrome = ui.Transparent
-	}
+	chrome := chromeBackground(c, k.bg)
 	c.Root().Background(chrome)
 	ui.Column(c).Fill().Background(chrome).Children(func() {
 		a.titleBar(c, k)
@@ -101,9 +106,11 @@ func (a *App) workspaceView(c *ui.Context) {
 		})
 	})
 	a.queryNameModal(c, k)
+	a.closeDraftModal(c, k)
 	a.connectionDialog(c, k)
+	a.queryReconnectDialog(c, k)
 	a.bigQueryProjectDialog(c, k)
-	if width < 1100 {
+	if width < 1100 && (!a.inspectResultRows || a.filesDrawer) {
 		_, height := c.Size()
 		ui.DialogBase(c.Key("inspector-drawer"), &a.showInspector, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.25))
@@ -120,6 +127,7 @@ func (a *App) workspaceView(c *ui.Context) {
 	a.tableDataDialog(c, k)
 	a.tableERDDialog(c, k)
 	a.resultExportDialog(c, k)
+	a.resultCellDialog(c, k)
 	a.queryParamsModal(c, k)
 }
 func (a *App) workArea(c *ui.Context, k palette) {
@@ -133,8 +141,11 @@ func (a *App) workArea(c *ui.Context, k palette) {
 		total -= a.explorerWidth + sidePanelGap
 	}
 	row.Children(func() {
-		if width < 1100 || !a.showInspector && !a.showFiles {
-			a.workspace(c, k)
+		dockResult := a.showInspector && a.inspectResultRows && !a.filesDrawer
+		if (width < 1100 && !dockResult) || (!a.showInspector && !a.showFiles) {
+			// Keep the result grid's widget identity when a click opens the Inspector.
+			paneSplit(c.Key("right-sidebar-split"), k, "Resize right sidebar", &a.rightSplitWidth, 0, false,
+				func() { a.workspace(c, k) }, nil).Grow(1).MinWidth(0).MinHeight(0)
 			return
 		}
 		// The splitter edits the left pane after input. Convert that
@@ -164,22 +175,31 @@ func (a *App) workspace(c *ui.Context, k palette) {
 		if a.hideResults || a.currentEditor() != nil && a.currentEditor().tableView != nil {
 			a.queryPane(c, k)
 		} else {
-			paneSplit(c.Key("query-results-split"), k, "Resize editor and results", &a.editorPercent, paneGripSize, true, func() { a.queryPane(c, k) }, func() { a.resultsPane(c, k) }).Grow(1)
+			paneSplit(c.Key("query-results-split"), k, "Resize editor and results", &a.editorPercent, resultsDividerHeight, true, func() { a.queryPane(c, k) }, func() {
+				// The tab strip in queryPane can switch to a table view that already rendered its results.
+				if tab := a.currentEditor(); tab == nil || tab.tableView == nil {
+					a.resultsPane(c, k)
+				}
+			}).Grow(1)
 		}
 	})
 }
 func (a *App) queryPane(c *ui.Context, k palette) {
 	ui.Column(c).Grow(1).FillWidth().MinHeight(0).Background(k.editor).Children(func() {
-		ui.Row(c).Height(40).Padding(0, 6).Gap(4).Background(k.panel).BorderWidth(0, 0, 1, 0).BorderColor(k.border).Children(func() {
-			ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Height(40).Children(func() {
-				ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-					for _, ref := range a.workspaceTabs() {
-						if ref.owner.editorTab(c, k, ref.tab, ref.owner == a && ref.index == a.activeTab).Clicked() {
-							ref.owner.selectQueryTab(ref.index)
-						}
-					}
-				})
-			})
+		w := a.ensureWorkspace()
+		ui.Row(c.Key("query-tab-header")).Height(40).Padding(0, 6).Gap(4).AlignItems(ui.Center).Background(k.panel).BorderWidth(0, 0, 1, 0).BorderColor(k.border).
+			HandleInput(func(event ui.InputEvent) bool {
+				if event.Kind != ui.InputScroll || w.tabScroll.MaxX == 0 {
+					return false
+				}
+				delta := event.DX
+				if delta == 0 {
+					delta = event.DY
+				}
+				w.scrollQueryTabs(c, delta, event.Precise || event.Momentum)
+				return true
+			}).Children(func() {
+			a.queryTabStrip(c, k, w)
 			if toolbarAction(c, k, "plus", "New query tab", k.muted).Clicked() {
 				a.addQuery("")
 			}
@@ -216,10 +236,10 @@ func (a *App) queryPane(c *ui.Context, k palette) {
 				a.saveQueryDialog(tab)
 			}
 			toolbarDivider(c, k)
-			if a.client != nil && a.client.Engine() == "PostgreSQL" {
+			if a.client.SupportsPostgreSQLTools() {
 				ui.Checkbox(c, &tab.cursorFetch, "Cursor fetch").Disabled(a.queryBusy()).Tooltip("Fetch SELECT results in batches of 1,000 using a read-only transaction. Finish your editor transaction first. The cursor closes after 1 idle minute or on rerun.")
 			}
-			if toolbarAction(c, k, "play", "Execute", k.green).Disabled(a.queryBusy() || a.client == nil).Tooltip("Execute · Ctrl/Cmd+Enter · Run selection or active statement").Clicked() {
+			if toolbarAction(c, k, "play", "Execute", k.green).Disabled(!a.canRunQuery()).Tooltip("Execute · Ctrl/Cmd+Enter · Run selection or active statement").Clicked() {
 				a.run(false)
 			}
 			if toolbarAction(c, k, "execute-file", "Execute to File", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Execute to File · Ctrl/Cmd+Shift+Enter · Stream selection or active statement directly to a file").Clicked() {
@@ -235,7 +255,7 @@ func (a *App) queryPane(c *ui.Context, k palette) {
 			if toolbarAction(c, k, "square", "Stop", k.muted).Disabled(!a.queryBusy()).Clicked() {
 				a.stopQuery()
 			}
-			if toolbarAction(c, k, "execute-write", "Execute writes", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Execute writes · Execute selection or active statement without fetching rows").Clicked() {
+			if toolbarAction(c, k, "execute-write", "Execute writes", k.muted).Disabled(!a.canRunQuery()).Tooltip("Execute writes · Execute selection or active statement without fetching rows").Clicked() {
 				a.run(true)
 			}
 			toolbarDivider(c, k)
@@ -260,8 +280,8 @@ func (a *App) resultsPane(c *ui.Context, k palette) {
 	ui.Column(c).Fill().MinHeight(0).Background(k.editor).Children(func() {
 		a.resultTabStrip(c, k)
 		if a.output {
-			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-				ui.Column(c).Padding(16).Gap(10).Children(func() {
+			ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+				ui.Column(c).FillWidth().MinWidth(0).Padding(16).Gap(10).Selectable().Children(func() {
 					ui.Text(c, a.status).Font("JetBrains Mono").FontSize(12).TextColor(k.muted)
 					if a.errorText != "" {
 						ui.Text(c, fmt.Sprintf("Statement starts at editor line %d · runtime %s", max(1, a.executionLine), a.outputElapsed().Round(time.Microsecond))).FontSize(11).TextColor(k.muted)

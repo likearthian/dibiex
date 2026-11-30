@@ -6,9 +6,108 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 const MaxQuerySessions = 16
+
+func connectSQLPools(ctx context.Context, cfg Config, db, catalog *sql.DB) (*Client, error) {
+	db.SetMaxOpenConns(MaxQuerySessions)
+	db.SetMaxIdleConns(1)
+	// Give catalog workers a dedicated pool that can replace a dead physical
+	// connection without touching the editor sessions.
+	catalog.SetMaxOpenConns(1)
+	catalog.SetMaxIdleConns(1)
+	if err := catalog.PingContext(ctx); err != nil {
+		catalog.Close()
+		db.Close()
+		return nil, fmt.Errorf("connect %s: %w", cfg.Engine, err)
+	}
+	cfg.Password = ""
+	return &Client{db: db, catalogDB: catalog, config: cfg}, nil
+}
+
+// CheckInteractiveSession checks a reused remote SQL session before any user
+// statement has been sent. If the old transaction state is uncertain, return
+// the replacement session with an error so the caller does not execute SQL.
+func (c *Client) CheckInteractiveSession(ctx context.Context) (*Client, bool, error) {
+	if c.parent == nil || (c.Engine() != PostgreSQL && c.Engine() != MySQL) {
+		return c, false, nil
+	}
+	idle := false
+	err := c.session.Raw(func(conn any) error {
+		if pg, ok := conn.(*stdlib.Conn); ok {
+			idle = pg.Conn().PgConn().TxStatus() == 'I'
+		}
+		return nil
+	})
+	if err == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err = c.session.PingContext(probeCtx)
+		if probeCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			err = errors.Join(err, driver.ErrBadConn)
+		}
+		cancel()
+	}
+	if err == nil {
+		return c, false, nil
+	}
+	if ctx.Err() != nil || !IsSQLSessionClosed(err) {
+		return c, false, err
+	}
+	_ = c.Close()
+	replacement, err := c.parent.NewInteractiveQuerySession(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("reconnect query session: %w", err)
+	}
+	if !idle {
+		return replacement, true, fmt.Errorf("connection re-established after the previous session closed; review any lost transaction or session state before running the statement again")
+	}
+	return replacement, true, nil
+}
+
+// IsSQLSessionClosed recognizes transport loss and server-side idle termination.
+func IsSQLSessionClosed(err error) bool {
+	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, mysql.ErrInvalidConn) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		switch pg.Code {
+		case "08003", "08006", "25P03", "57P01", "57P02", "57P05":
+			return true
+		}
+	}
+	var transport *net.OpError
+	if errors.As(err, &transport) {
+		return true
+	}
+	var my *mysql.MySQLError
+	return errors.As(err, &my) && (my.Number == 1927 || my.Number == 4031)
+}
+
+// NewInteractiveQuerySession applies query-tab presentation settings to its pinned connection.
+func (c *Client) NewInteractiveQuerySession(ctx context.Context) (*Client, error) {
+	session, err := c.NewQuerySession(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c.config.IsAdobeQueryService() && c.config.AdobeAutoJSON {
+		if _, err = session.session.ExecContext(ctx, "SET auto_to_json = true"); err != nil {
+			session.Close()
+			return nil, fmt.Errorf("enable Adobe JSON results (see connection settings): %w", err)
+		}
+	}
+	return session, nil
+}
 
 // NewQuerySession pins a physical SQL connection to a tab. Catalog operations
 // retain a separate pool slot. BigQuery sessions share the client, not jobs.
@@ -91,6 +190,9 @@ func (c *Client) closeClient() error {
 	}
 	if c.session != nil {
 		c.session.Close()
+	}
+	if c.catalogDB != nil {
+		return errors.Join(c.catalogDB.Close(), c.db.Close())
 	}
 	return c.db.Close()
 }

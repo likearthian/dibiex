@@ -11,6 +11,7 @@ import (
 )
 
 func (a *App) inspectTable(t database.Table, force ...bool) {
+	a.clearResultInspector()
 	a.openInspector()
 	a.inspectorObject = nil
 	a.inspectorColumn = nil
@@ -46,6 +47,10 @@ func (a *App) loadTableMetadata(t database.Table, force ...bool) {
 	runner, pipeline := a.catalogRunner()
 	version := a.metadataVersion
 	parent := a.connectionContext()
+	timeout := 30 * time.Second
+	if client.Settings().IsAdobeQueryService() {
+		timeout = 2 * time.Minute
+	}
 	var refreshSections []string
 	if refresh && client != nil && client.Engine() == database.BigQuery {
 		for _, section := range []string{"indexes", "partitions", "policies", "privileges"} {
@@ -55,7 +60,7 @@ func (a *App) loadTableMetadata(t database.Table, force ...bool) {
 		}
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		var m database.TableMetadata
 		var err error
@@ -139,6 +144,10 @@ func (a *App) inspector(c *ui.Context, k palette) {
 	height -= 72
 	ui.Column(c).FillWidth().Height(height).Shrink(0).MinWidth(0).Radius(10).Border(1, paneOutline(c)).Clip().Background(k.panel).Label("Right sidebar content").Children(func() {
 		a.rightSidebarHeader(c, k, true)
+		if a.inspectResultRows {
+			a.resultRowInspector(c, k)
+			return
+		}
 		if a.inspectorDefinition != nil {
 			a.tableObjectInspector(c, k)
 			return
@@ -160,7 +169,7 @@ func (a *App) inspector(c *ui.Context, k palette) {
 			return
 		}
 		inspectorHeading(c, k, a.inspectorTable.Name, strings.TrimSuffix(tableGroup(a.inspectorTable), "s"), a.inspectorTable.Schema, objectIcon(a.inspectorTable.Kind), "Inspected table "+a.inspectorTable.Label(), func() {
-			if editablePostgreSQLTable(a.client.Engine(), a.inspectorTable) {
+			if a.client.SupportsPostgreSQLTools() && editablePostgreSQLTable(a.client.Engine(), a.inspectorTable) {
 				if toolbarAction(c, k, "settings", "Edit table", k.muted).Disabled(a.client == nil).Clicked() {
 					a.openTableAction(a.inspectorTable, "Properties")
 				}

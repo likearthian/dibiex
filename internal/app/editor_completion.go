@@ -174,6 +174,7 @@ type completionContext struct {
 	openBacktick      bool
 	before, statement []completionToken
 	blocked           bool
+	adobe             bool
 }
 
 var bigQueryProjectPrefix = regexp.MustCompile("(?:`(?:[a-zA-Z][a-zA-Z0-9-]*)?|[a-zA-Z][a-zA-Z0-9-]*)$")
@@ -323,6 +324,22 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 		}
 		items = append(items, item)
 	}
+	addField := func(col database.Column) {
+		insert := completionIdentifier(col.Name, engine)
+		detail := col.Type
+		if c.adobe {
+			if barePostgreSQLCompletion(strings.ToLower(col.Name)) && !strings.Contains(col.Name, "$") {
+				insert = col.Name
+			} else if len(c.qualifier) > 0 {
+				// Adobe uses backticks for escaped identifiers in dotted paths.
+				insert = database.QuoteIdentifierFor(database.MySQL, col.Name)
+			}
+			if col.SparkType != nil {
+				detail = col.SparkType.Value
+			}
+		}
+		add(col.Name, insert, detail, editor.CompletionField)
+	}
 	if engine == database.BigQuery && c.tables && len(c.qualifier) == 0 {
 		for _, project := range projects {
 			add(project, completionIdentifier(project, engine), "BigQuery project", editor.CompletionModule)
@@ -354,11 +371,11 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 						}
 					}
 				}
-				for _, col := range unambiguousColumns(scope.visibleColumns(), engine) {
-					add(col.Name, completionIdentifier(col.Name, engine), col.Type, editor.CompletionField)
+				for _, col := range inference.unambiguousColumns(scope.visibleColumns()) {
+					addField(col)
 				}
 				if scope.outputAliasesVisible(c.caret) {
-					for _, col := range unambiguousColumns(scope.outputs(), engine) {
+					for _, col := range inference.unambiguousColumns(scope.outputs()) {
 						add(col.Name, completionIdentifier(col.Name, engine), "query output", editor.CompletionField)
 					}
 				}
@@ -368,8 +385,8 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 			if !found {
 				cols = inference.physical(c.qualifier)
 			}
-			for _, col := range unambiguousColumns(cols, engine) {
-				add(col.Name, completionIdentifier(col.Name, engine), col.Type, editor.CompletionField)
+			for _, col := range inference.unambiguousColumns(cols) {
+				addField(col)
 			}
 		}
 		missing = inference.missing
@@ -471,6 +488,7 @@ func (a *App) completeSQL(t *queryTab, r editor.CompletionRequest) {
 	}
 	input := t.state.Buffer.String()
 	c := sqlCompletionContext(input, r.Offset, engine)
+	c.adobe = a.client != nil && a.client.Settings().IsAdobeQueryService()
 	items, missing := sqlCompletions(c, engine, a.schemas, a.metadata, a.bigQueryProjects()...)
 	t.state.ShowCompletions(c.start, items)
 	if c.blocked || a.client == nil || a.win == nil {
@@ -483,7 +501,11 @@ func (a *App) completeSQL(t *queryTab, r editor.CompletionRequest) {
 	}
 	client, win, version := a.client, a.win, a.metadataVersion
 	runner, pipeline := a.catalogRunner()
-	ctx, cancel := context.WithTimeout(a.connectionContext(), 15*time.Second)
+	timeout := 15 * time.Second
+	if c.adobe {
+		timeout = 2 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(a.connectionContext(), timeout)
 	t.completionCancel = cancel
 	go func() {
 		defer cancel()
@@ -574,6 +596,7 @@ func (a *App) refreshSQLCompletions(t *queryTab, input string, r editor.Completi
 	sql := t.state.Buffer.String()
 	old := sqlCompletionContext(input, r.Offset, engine)
 	next := sqlCompletionContext(sql, current.Offset, engine)
+	next.adobe = a.client != nil && a.client.Settings().IsAdobeQueryService()
 	if old.blocked || next.blocked || old.start != next.start || input[:old.start] != sql[:next.start] || input[r.Offset:] != sql[current.Offset:] {
 		return
 	}

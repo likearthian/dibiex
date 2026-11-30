@@ -27,6 +27,8 @@ type credentialChange struct {
 
 func credentialKey(name string, cfg database.Config) string {
 	cfg.Password, cfg.User = "", ""
+	cfg.AdobePreset = false
+	cfg.AdobeAutoJSON = false
 	cfg.AdditionalProjects = nil
 	cfg.HiddenProjects = nil
 	cfg.ExplorerHiddenProjects, cfg.ExplorerHiddenSchemas = nil, nil

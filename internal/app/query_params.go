@@ -348,7 +348,13 @@ func substituteParameters(sql string, occurrences []paramOccurrence, values map[
 
 func (a *App) runAction(query string, write bool, action string) {
 	tab := a.currentEditor()
-	if tab == nil || tab.tableView != nil || a.queryBusy() || a.client == nil || strings.TrimSpace(query) == "" {
+	if tab == nil || tab.tableView != nil || a.queryBusy() || strings.TrimSpace(query) == "" {
+		return
+	}
+	if a.client == nil {
+		if action == "run" {
+			a.promptQueryReconnect(tab, query, write)
+		}
 		return
 	}
 	engine := a.client.Engine()

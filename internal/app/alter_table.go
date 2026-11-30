@@ -12,7 +12,7 @@ func editablePostgreSQLTable(engine database.Engine, t database.Table) bool {
 }
 
 func (a *App) openColumnEditor(t database.Table, name string) {
-	if a.client == nil || !editablePostgreSQLTable(a.client.Engine(), t) {
+	if !a.client.SupportsPostgreSQLTools() || !editablePostgreSQLTable(a.client.Engine(), t) {
 		return
 	}
 	a.openTableAction(t, "Edit column")

@@ -25,9 +25,14 @@ type App struct {
 	version                                      string
 	catalogPicker                                catalogPicker
 	resultExport                                 *resultExportForm
+	resultCell                                   *resultCellView
+	inspectorResult                              *resultRowInspection
+	inspectResultRows                            bool
 	showResultExport                             bool
 	showQueryParams                              bool
 	queryParams                                  *queryParamsDialog
+	reconnectQuery                               *queryReconnect
+	showQueryReconnect                           bool
 	showBigQueryProject                          bool
 	bigQueryProjectID, bigQueryProjectError      string
 	pendingToasts                                []ui.Toast
@@ -112,6 +117,7 @@ func Run(version string) {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}}))
 	mygo.App.WhenReady(func() {
 		mygo.Theme.SetSource(mygo.ThemeDark)
+		a.ensureWorkspace().recovery = &queryRecovery{loading: true}
 		opts := mygo.WindowOptions{Title: "dibiex", Width: 1180, Height: 780,
 			MinWidth: 800, MinHeight: 560, StateKey: "main", BackgroundColor: "#252629",
 			Vibrancy:      mygo.VibrancyMica,
@@ -122,10 +128,21 @@ func Run(version string) {
 		a.win = mygo.NewWindow(opts)
 		a.loadConnections()
 		a.loadQueries()
+		a.loadQueryRecovery()
 		a.ensureWorkspace().loadResultSettings(a.win)
 		if err := a.win.SetIcon(assets.AppIcon); err != nil {
 			log.Printf("Set window icon: %v", err)
 		}
+		a.win.OnClose(func(e *mygo.CloseEvent) {
+			if !a.flushQueryRecovery(a.win.Close) {
+				e.PreventDefault()
+			}
+		})
+		mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+			if !e.SessionEnding && !a.flushQueryRecovery(mygo.App.Quit) {
+				e.PreventDefault()
+			}
+		})
 		a.win.OnClosed(func() {
 			a.cancelConnections()
 			mygo.App.Quit()

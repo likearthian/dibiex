@@ -11,6 +11,7 @@ const inferenceScopeLimit = 128
 
 type sqlInference struct {
 	engine        database.Engine
+	adobe         bool
 	schemas       []database.Schema
 	metadata      map[string]database.TableMetadata
 	missing       []database.Table
@@ -50,7 +51,12 @@ func inferenceName(name string, engine database.Engine) string {
 	return strings.ToLower(name)
 }
 
-func (in *sqlInference) name(name string) string { return inferenceName(name, in.engine) }
+func (in *sqlInference) name(name string) string {
+	if in.adobe {
+		return strings.ToLower(name)
+	}
+	return inferenceName(name, in.engine)
+}
 
 func tokenClose(tokens []completionToken, open int) int {
 	depth := 0
@@ -411,18 +417,54 @@ func (s *inferredScope) localColumns() []database.Column {
 	return cols
 }
 
-func nestedColumns(cols []database.Column, path []string, engine database.Engine) []database.Column {
+func (in *sqlInference) structFields(col database.Column) []database.Column {
+	if !in.adobe || col.SparkType == nil {
+		return col.Fields
+	}
+	if col.SparkType.Value != "struct" {
+		return nil
+	}
+	fields := make([]database.Column, 0, len(col.SparkType.Children))
+	for i := range col.SparkType.Children {
+		field := &col.SparkType.Children[i]
+		fields = append(fields, database.Column{Name: field.Name, Type: field.Value, SparkType: field})
+	}
+	return fields
+}
+
+func (in *sqlInference) nestedColumns(cols []database.Column, path []string) []database.Column {
 	for _, name := range path {
-		var next []database.Column
-		for _, col := range cols {
-			if inferenceName(col.Name, engine) == inferenceName(name, engine) {
-				next = col.Fields
-				break
-			}
+		col, count := in.matchColumn(cols, name)
+		if count != 1 {
+			return nil
 		}
-		cols = next
+		cols = in.structFields(col)
 	}
 	return cols
+}
+
+func (s *inferredScope) unqualifiedStruct(path []string) ([]database.Column, bool) {
+	in := s.inference
+	var root database.Column
+	count := 0
+	unknown := false
+	for _, source := range s.sources {
+		cols := source.columns(in)
+		unknown = unknown || cols == nil
+		col, matches := in.matchColumn(cols, path[0])
+		if matches > 0 {
+			root = col
+			count += matches
+		}
+	}
+	// An unloaded relation could also contain this column.
+	if unknown || count > 1 {
+		return nil, true
+	}
+	if count == 0 {
+		return nil, false
+	}
+	return in.nestedColumns(in.structFields(root), path[1:]), true
 }
 
 func (s *inferredScope) qualified(path []string) ([]database.Column, bool) {
@@ -440,7 +482,7 @@ func (s *inferredScope) qualified(path []string) ([]database.Column, bool) {
 			if len(matches) != 1 {
 				return nil, true
 			}
-			return nestedColumns(matches[0].columns(s.inference), path[1:], s.inference.engine), true
+			return s.inference.nestedColumns(matches[0].columns(s.inference), path[1:]), true
 		}
 		// An explicit alias hides the original relation name.
 		for _, source := range scope.sources {
@@ -449,7 +491,12 @@ func (s *inferredScope) qualified(path []string) ([]database.Column, bool) {
 			}
 		}
 		if source := scope.ctes[s.inference.name(path[0])]; source != nil {
-			return nestedColumns(source.columns(s.inference), path[1:], s.inference.engine), true
+			return s.inference.nestedColumns(source.columns(s.inference), path[1:]), true
+		}
+		if s.inference.adobe {
+			if cols, found := scope.unqualifiedStruct(path); found {
+				return cols, true
+			}
 		}
 	}
 	return nil, false
@@ -524,18 +571,35 @@ func (s *inferredScope) outputAliasesVisible(caret int) bool {
 	return visible
 }
 
-func unambiguousColumns(cols []database.Column, engine database.Engine) []database.Column {
+func (in *sqlInference) unambiguousColumns(cols []database.Column) []database.Column {
 	counts := map[string]int{}
 	for _, col := range cols {
-		counts[inferenceName(col.Name, engine)]++
+		counts[in.name(col.Name)]++
 	}
 	var unique []database.Column
 	for _, col := range cols {
-		if counts[inferenceName(col.Name, engine)] == 1 {
+		if counts[in.name(col.Name)] == 1 {
 			unique = append(unique, col)
 		}
 	}
 	return unique
+}
+
+func (in *sqlInference) matchColumn(cols []database.Column, name string) (database.Column, int) {
+	key := in.name(name)
+	var match database.Column
+	count := 0
+	for _, col := range cols {
+		in.work++
+		if in.work > 100000 {
+			return database.Column{}, 2
+		}
+		if in.name(col.Name) == key {
+			match = col
+			count++
+		}
+	}
+	return match, count
 }
 
 func (s *inferredScope) reference(path []string) (database.Column, bool) {
@@ -548,14 +612,7 @@ func (s *inferredScope) reference(path []string) (database.Column, bool) {
 	} else {
 		cols = s.visibleColumns()
 	}
-	var result database.Column
-	count := 0
-	for _, col := range cols {
-		if s.inference.name(col.Name) == s.inference.name(path[len(path)-1]) {
-			result = col
-			count++
-		}
-	}
+	result, count := s.inference.matchColumn(cols, path[len(path)-1])
 	return result, count == 1
 }
 
@@ -663,7 +720,7 @@ func (s *inferredScope) outputs() []database.Column {
 }
 
 func inferCompletionScope(c completionContext, engine database.Engine, schemas []database.Schema, metadata map[string]database.TableMetadata) (*inferredScope, *sqlInference) {
-	in := &sqlInference{engine: engine, schemas: schemas, metadata: metadata}
+	in := &sqlInference{engine: engine, adobe: c.adobe, schemas: schemas, metadata: metadata}
 	s := in.scope(c.statement, nil, nil, 0)
 	return s.active(c.caret), in
 }

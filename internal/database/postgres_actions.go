@@ -186,10 +186,7 @@ func (c *Client) PostgreSQLProperties(ctx context.Context, t Table) (TableAction
 	if c.Engine() != PostgreSQL {
 		return TableAction{}, fmt.Errorf("table editing requires PostgreSQL")
 	}
-	if c.session != nil {
-		return readPostgreSQLTableProperties(ctx, c.session, t)
-	}
-	return readPostgreSQLTableProperties(ctx, c.db, t)
+	return readPostgreSQLTableProperties(ctx, c.sqlExecutor(), t)
 }
 
 func (c *Client) ReadPostgreSQLTable(ctx context.Context, t Table, limit int, filter string, last bool) (TableData, error) {
@@ -252,7 +249,7 @@ func (c *Client) ReadPostgreSQLTablePage(ctx context.Context, t Table, limit, of
 		}
 		row := make([]TableCell, len(cols))
 		for i, value := range values {
-			if len(value.String) > maxCellBytes {
+			if len(value.String) > 4<<10 {
 				return data, fmt.Errorf("cell exceeds 4 KiB; use Query Tool to inspect this table without editing")
 			}
 			total += len(value.String)

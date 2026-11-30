@@ -49,7 +49,7 @@ func (a *App) openTableDesigner(schema string) {
 		a.openSQLiteTableDesigner()
 		return
 	}
-	if a.client.Engine() != database.PostgreSQL {
+	if !a.client.SupportsPostgreSQLTools() {
 		return
 	}
 	a.sqliteDesigner = nil

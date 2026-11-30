@@ -12,7 +12,7 @@ type tableMenuState struct {
 }
 
 func (a *App) tableActions(c *ui.Context, k palette, row ui.Element, table database.Table) bool {
-	if a.client.Engine() != database.PostgreSQL || table.Kind != "" && table.Kind != "Tables" && table.Kind != "Partitioned tables" {
+	if !a.client.SupportsPostgreSQLTools() || table.Kind != "" && table.Kind != "Tables" && table.Kind != "Partitioned tables" {
 		objectActions(c, k, row, table.Label(), func(m *ui.Menu) { a.tableMenu(m, table) })
 		return false
 	}

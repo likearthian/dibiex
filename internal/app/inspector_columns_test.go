@@ -12,6 +12,24 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestAdobeSparkTypeAppearsWhenTableMetadataArrives(t *testing.T) {
+	table := database.Table{Schema: "public", Name: "events"}
+	column := database.Column{Name: "_ptindosattbk", Type: "71", NativeType: "71"}
+	a := &App{inspectorColumn: &columnInspection{Table: table, Path: []string{column.Name}, Column: column}}
+	v := ui.NewTester(func(c *ui.Context) { a.columnInspector(c, paletteOf(c)) }, 400, 640)
+	column.SparkType = &database.Property{Name: column.Name, Value: "struct", Children: []database.Property{
+		{Name: "buyIntent", Value: "struct", Children: []database.Property{{Name: "offerType", Value: "string"}}},
+	}}
+	a.refreshColumnInspection(table, database.TableMetadata{Columns: []database.Column{column}})
+	v.Frame()
+	if err := v.Click("Expand buyIntent"); err != nil {
+		t.Fatal(err)
+	}
+	if !v.HasText("offerType") || !v.HasText("string") {
+		t.Fatal("Inspector did not expose the automatically loaded Spark type")
+	}
+}
+
 func TestColumnSelectionAndBreadcrumb(t *testing.T) {
 	table := database.Table{Schema: "public", Name: "address", Kind: "Tables"}
 	columns := []database.Column{{Name: "address_id", Type: "integer", PrimaryKey: true, Nullable: "NO", Ordinal: 1, Default: "nextval('address_address_id_seq'::regclass)"}, {Name: "address", Type: "varchar(50)", Nullable: "NO", Ordinal: 2, Description: "Street address", Properties: []database.Property{{Name: "attname", Value: "address"}}}, {Name: "address2", Type: "varchar(50)", Nullable: "YES", Ordinal: 3}, {Name: "payload", Type: "RECORD", Fields: []database.Column{{Name: "street.name", Type: "STRING", Nullable: "YES"}}}}

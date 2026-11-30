@@ -2,6 +2,7 @@ package app
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +21,7 @@ type savedQuery struct{ ID, Name, SQL, Connection string }
 type queryNameDialog struct {
 	tab                      *queryTab
 	savedID, name, errorText string
+	done                     func()
 }
 
 func queryLibraryPath() (string, error) {
@@ -112,14 +114,17 @@ func (a *App) loadQueries() {
 			if a.closed {
 				return
 			}
+			defer a.observeQueryRecovery()
 			w.queryStoreBusy = false
 			w.queriesLoaded = true
 			if err != nil {
+				w.queryLibraryUnavailable = true
 				a.status = "Could not load saved queries: " + err.Error()
 				return
 			}
 			w.queries = records
 			a.ensureQueryOwners()
+			a.reconcileRecoveredQueries()
 		})
 	}()
 }
@@ -127,17 +132,7 @@ func (a *App) loadQueries() {
 func (a *App) ensureQueryOwners() {
 	w := a.ensureWorkspace()
 	for _, record := range w.queries {
-		found := false
-		for _, owner := range w.sessions {
-			if owner.workspaceName() == record.Connection {
-				found = true
-				break
-			}
-		}
-		if !found {
-			owner := &App{connectionWorkspace: w, win: a.win, queryWorkspace: record.Connection, explorerWidth: a.explorerWidth, editorPercent: a.editorPercent, hideResults: true, showFiles: true, selected: -1, connections: a.connections}
-			w.sessions = append(w.sessions, owner)
-		}
+		a.queryOwner(record.Connection)
 	}
 	for _, owner := range w.sessions {
 		if owner.client != nil || owner.queryWorkspace == "" {
@@ -149,6 +144,41 @@ func (a *App) ensureQueryOwners() {
 				owner.lastConnection = &copy
 				break
 			}
+		}
+	}
+}
+
+func (a *App) queryOwner(connection string) *App {
+	w := a.ensureWorkspace()
+	for _, owner := range w.sessions {
+		if owner.workspaceName() == connection {
+			return owner
+		}
+	}
+	owner := &App{connectionWorkspace: w, win: a.win, version: a.version, queryWorkspace: connection, hideResults: true, showFiles: true,
+		selected: -1, connections: a.connections, connectionStoreBusy: a.connectionStoreBusy}
+	w.sessions = append(w.sessions, owner)
+	return owner
+}
+
+func (a *App) reconcileRecoveredQueries() {
+	w := a.ensureWorkspace()
+	if !w.queriesLoaded || w.queryLibraryUnavailable {
+		return
+	}
+	byID := make(map[string]savedQuery, len(w.queries))
+	for _, record := range w.queries {
+		byID[record.ID] = record
+	}
+	for _, ref := range a.workspaceTabs() {
+		tab := ref.tab
+		if tab.savedID == "" {
+			continue
+		}
+		if record, ok := byID[tab.savedID]; ok && record.Connection == ref.owner.workspaceName() {
+			tab.name, tab.savedSQLHash = record.Name, sha256.Sum256([]byte(record.SQL))
+		} else {
+			tab.savedID = ""
 		}
 	}
 }
@@ -178,10 +208,10 @@ func (a *App) updateQueries(records []savedQuery, done func()) {
 			if a.closed {
 				return
 			}
+			defer a.observeQueryRecovery()
 			w.queryStoreBusy = false
 			if err != nil {
-				a.queryName.errorText = err.Error()
-				a.status = "Could not save query: " + err.Error()
+				a.reportQuerySaveError(err)
 				return
 			}
 			w.queries = records
@@ -193,11 +223,23 @@ func (a *App) updateQueries(records []savedQuery, done func()) {
 }
 
 func (a *App) saveQueryDialog(tab *queryTab) {
+	a.saveQuery(tab, nil)
+}
+
+func (a *App) saveQuery(tab *queryTab, done func()) {
 	if tab == nil || tab.tableView != nil {
 		return
 	}
+	w := a.ensureWorkspace()
+	if w.queryStoreBusy {
+		return
+	}
 	a.activateConnection()
-	a.queryName = queryNameDialog{tab: tab, savedID: tab.savedID, name: tab.name}
+	if tab.filePath != "" {
+		a.saveOpenedSQLFile(tab, done)
+		return
+	}
+	a.queryName = queryNameDialog{tab: tab, savedID: tab.savedID, name: tab.name, done: done}
 	if tab.savedID != "" {
 		a.commitQueryName()
 		return
@@ -215,14 +257,22 @@ func (a *App) commitQueryName() {
 	draft := a.queryName
 	draft.name = strings.TrimSpace(draft.name)
 	if err := validQueryName(draft.name); err != nil {
-		a.queryName.errorText = err.Error()
+		a.reportQuerySaveError(err)
 		return
 	}
 	w := a.ensureWorkspace()
+	if w.queryLibraryUnavailable {
+		a.reportQuerySaveError(fmt.Errorf("the saved query library could not be loaded"))
+		return
+	}
+	var sql string
+	if draft.tab != nil {
+		sql = draft.tab.sqlDraft()
+	}
 	records := append([]savedQuery(nil), w.queries...)
 	for _, q := range records {
 		if q.Connection == a.workspaceName() && q.Name == draft.name && q.ID != draft.savedID {
-			a.queryName.errorText = "A saved query already has this name"
+			a.reportQuerySaveError(fmt.Errorf("a saved query already has this name"))
 			return
 		}
 	}
@@ -233,9 +283,13 @@ func (a *App) commitQueryName() {
 	found := false
 	for i := range records {
 		if records[i].ID == id {
+			if records[i].Connection != a.workspaceName() {
+				a.reportQuerySaveError(fmt.Errorf("the saved query belongs to another connection"))
+				return
+			}
 			records[i].Name = draft.name
 			if draft.tab != nil {
-				records[i].SQL = draft.tab.state.Buffer.String()
+				records[i].SQL = sql
 			}
 			found = true
 			break
@@ -246,18 +300,24 @@ func (a *App) commitQueryName() {
 			a.queryName.errorText = "Saved query no longer exists"
 			return
 		}
-		records = append(records, savedQuery{ID: id, Name: draft.name, SQL: draft.tab.state.Buffer.String(), Connection: a.workspaceName()})
+		records = append(records, savedQuery{ID: id, Name: draft.name, SQL: sql, Connection: a.workspaceName()})
 	}
 	a.updateQueries(records, func() {
 		for _, owner := range w.sessions {
 			for _, tab := range owner.tabs {
 				if tab.savedID == id || tab == draft.tab {
 					tab.savedID, tab.name = id, draft.name
+					if draft.tab != nil {
+						tab.savedSQLHash = sha256.Sum256([]byte(sql))
+					}
 				}
 			}
 		}
 		a.showQueryName = false
 		a.status = "Query saved · " + draft.name
+		if draft.done != nil {
+			draft.done()
+		}
 	})
 }
 
@@ -291,6 +351,19 @@ func (a *App) openSavedQuery(record savedQuery) {
 	a.addQuery(record.SQL)
 	tab := a.currentEditor()
 	tab.name, tab.savedID = record.Name, record.ID
+	tab.savedSQLHash = sha256.Sum256([]byte(record.SQL))
+}
+
+func (a *App) reportQuerySaveError(err error) {
+	w := a.ensureWorkspace()
+	if a.showQueryName {
+		a.queryName.errorText = err.Error()
+	} else if w.closeDraft != nil {
+		w.closeDraftError = err.Error()
+	} else {
+		a.pendingToasts = append(a.pendingToasts, ui.Toast{Title: "Could not save query", Description: err.Error(), Type: "error"})
+	}
+	a.status = "Could not save query: " + err.Error()
 }
 
 func (a *App) queryNameModal(c *ui.Context, k palette) {
@@ -310,6 +383,7 @@ func (a *App) queryNameModal(c *ui.Context, k palette) {
 				busy := a.ensureWorkspace().queryStoreBusy
 				if ui.Button(c, "Cancel").Disabled(busy).Clicked() {
 					a.showQueryName = false
+					a.queryName.done = nil
 				}
 				if ui.PrimaryButton(c, "Save").Label("Save query name").Disabled(busy).Clicked() {
 					a.commitQueryName()
@@ -320,23 +394,30 @@ func (a *App) queryNameModal(c *ui.Context, k palette) {
 }
 
 func readSQLFile(path string) (string, error) {
+	sql, _, err := readSQLFileContents(path)
+	return sql, err
+}
+
+const sqlFileBOM = "\ufeff"
+
+func readSQLFileContents(path string) (string, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSQLFileBytes+1))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(data) > maxSQLFileBytes {
-		return "", fmt.Errorf("SQL files must be at most 4 MiB")
+		return "", false, fmt.Errorf("SQL files must be at most 4 MiB")
 	}
-	data = []byte(strings.TrimPrefix(string(data), "\ufeff"))
-	if !utf8.Valid(data) || strings.ContainsRune(string(data), 0) {
-		return "", fmt.Errorf("SQL files must contain UTF-8 text without NUL")
+	contents, hasBOM := strings.CutPrefix(string(data), sqlFileBOM)
+	if !utf8.ValidString(contents) || strings.ContainsRune(contents, 0) {
+		return "", false, fmt.Errorf("SQL files must contain UTF-8 text without NUL")
 	}
-	return string(data), nil
+	return contents, hasBOM, nil
 }
 
 func (a *App) openSQLFile() {
@@ -353,7 +434,11 @@ func (a *App) openSQLFile() {
 	}
 	path := paths[0]
 	go func() {
-		sql, err := readSQLFile(path)
+		resolved, err := filepath.EvalSymlinks(path)
+		var sql string
+		if err == nil {
+			sql, err = readSQLFile(resolved)
+		}
 		a.win.Update(func() {
 			if a.closed {
 				return
@@ -363,9 +448,69 @@ func (a *App) openSQLFile() {
 				return
 			}
 			a.activateConnection()
+			for i, tab := range a.tabs {
+				if tab.filePath == resolved {
+					a.selectQueryTab(i)
+					return
+				}
+			}
 			a.addQuery(sql)
-			a.currentEditor().name = filepath.Base(path)
+			tab := a.currentEditor()
+			tab.name, tab.filePath = filepath.Base(path), resolved
+			tab.savedSQLHash = sha256.Sum256([]byte(sql))
 			a.status = "Opened SQL file · " + filepath.Base(path)
 		})
 	}()
+}
+
+func (a *App) saveOpenedSQLFile(tab *queryTab, done func()) {
+	w := a.ensureWorkspace()
+	path, sql, original := tab.filePath, tab.sqlDraft(), tab.savedSQLHash
+	w.queryStoreBusy = true
+	go func() {
+		err := writeOpenedSQLFile(path, sql, original)
+		a.win.Update(func() {
+			defer a.observeQueryRecovery()
+			w.queryStoreBusy = false
+			if err != nil {
+				a.reportQuerySaveError(err)
+				return
+			}
+			tab.savedSQLHash = sha256.Sum256([]byte(sql))
+			a.status = "SQL file saved · " + tab.name
+			if done != nil {
+				done()
+			}
+		})
+	}()
+}
+
+func writeOpenedSQLFile(path, sql string, original [sha256.Size]byte) error {
+	if len(sql) > maxSQLFileBytes || !utf8.ValidString(sql) || strings.ContainsRune(sql, 0) {
+		return fmt.Errorf("SQL files must contain UTF-8 text without NUL and be at most 4 MiB")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("the SQL file path no longer points to a regular file")
+	}
+	current, hasBOM, err := readSQLFileContents(path)
+	if err != nil {
+		return err
+	}
+	if current == sql {
+		return nil
+	}
+	if sha256.Sum256([]byte(current)) != original {
+		return fmt.Errorf("the SQL file changed on disk; your draft is still open")
+	}
+	if hasBOM {
+		sql = sqlFileBOM + sql
+		if len(sql) > maxSQLFileBytes {
+			return fmt.Errorf("SQL files must be at most 4 MiB")
+		}
+	}
+	return replaceQueryFile(path, []byte(sql), info.Mode().Perm())
 }

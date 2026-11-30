@@ -19,6 +19,8 @@ func (a *App) outputElapsed() time.Duration {
 
 type queryResultTab struct {
 	view           resultView
+	flat           *flattenedResult
+	showFlat       bool
 	cursor         *database.PostgreSQLCursor
 	id             int
 	pinned         bool

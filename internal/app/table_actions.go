@@ -29,7 +29,7 @@ type tableActionForm struct {
 }
 
 func (a *App) openTableAction(t database.Table, kind string) {
-	if a.client == nil || a.client.Engine() != database.PostgreSQL {
+	if a.client == nil || !a.client.SupportsPostgreSQLTools() {
 		return
 	}
 	if kind == "Properties" {

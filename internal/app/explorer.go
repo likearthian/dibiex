@@ -170,7 +170,9 @@ func (a *App) treeNode(c *ui.Context, k palette, key, label, glyph string, depth
 			toggled = true
 		}
 		if key == "connection" {
-			databaseIcon(c, k, a.explorerEngine())
+			config := a.client.Settings()
+			config.Engine = a.explorerEngine()
+			databaseIcon(c, k, config)
 		} else {
 			color := k.muted
 			if strings.HasPrefix(key, "group:") {
@@ -283,16 +285,21 @@ func (a *App) activeConnectionTree(c *ui.Context, k palette) {
 		return
 	}
 	if a.explorerEngine() == database.PostgreSQL {
+		showExtended := !a.client.Settings().IsAdobeQueryService()
 		name := a.explorerCatalog.Database
 		if name == "" {
 			name = a.client.Scope()
 		}
 		if a.treeNode(c, k, "database:"+name, name, "database-node", 1, -1, a.extendedCatalogMenu) {
 			a.schemaTrees(c, k, 1)
-			a.extraRoot(c, k, "database", "Database Objects", "database-folder", 2)
-			a.extraGroups(c, k, "virtual", 2)
+			if showExtended {
+				a.extraRoot(c, k, "database", "Database Objects", "database-folder", 2)
+				a.extraGroups(c, k, "virtual", 2)
+			}
 		}
-		a.extraRoot(c, k, "server", "Server Objects", "server-folder", 1)
+		if showExtended {
+			a.extraRoot(c, k, "server", "Server Objects", "server-folder", 1)
+		}
 		return
 	}
 	if a.explorerEngine() == database.BigQuery {
@@ -418,7 +425,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 				continue
 			}
 			var menus []func(*ui.Menu)
-			if (a.client.Engine() == database.PostgreSQL || a.client.Engine() == database.SQLite) && (group == "Tables" || group == "Partitioned tables") {
+			if (a.client.SupportsPostgreSQLTools() || a.client.Engine() == database.SQLite) && (group == "Tables" || group == "Partitioned tables") {
 				menus = append(menus, func(m *ui.Menu) {
 					if m.Item("Create table…").Disabled(a.busy).Chosen() {
 						a.openTableDesigner(schema.Name)
@@ -483,7 +490,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		if flat && tableCount > explorerObjectLimit {
 			a.searchMoreRow(c, k, schema, "objects", shift-1, tableCount)
 		}
-		if a.explorerEngine() == database.PostgreSQL {
+		if a.explorerEngine() == database.PostgreSQL && !a.client.Settings().IsAdobeQueryService() {
 			a.extraGroups(c, k, "schema:"+schema.Name, 2+shift)
 		}
 		if tableCount == 0 && (scoped || a.explorerEngine() != database.PostgreSQL) {

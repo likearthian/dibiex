@@ -54,6 +54,8 @@ func NewIntrospector(client *Client, cacheDir string) *Introspector {
 		}
 	}
 	cfg.Password = ""
+	cfg.AdobePreset = cfg.IsAdobeQueryService()
+	cfg.AdobeAutoJSON = false
 	cfg.AdditionalProjects = nil
 	cfg.HiddenProjects = nil
 	cfg.ExplorerHiddenProjects, cfg.ExplorerHiddenSchemas = nil, nil
@@ -259,6 +261,9 @@ func (p *Introspector) Table(ctx context.Context, t Table, force bool) (TableMet
 	if err != nil {
 		return TableMetadata{}, err
 	}
+	if previous, ok := p.snapshot.Metadata[t.ID()]; ok {
+		preserveAdobeColumnTypes(&m, previous)
+	}
 	if m.FetchedAt.IsZero() {
 		m.FetchedAt = time.Now().UTC()
 	}
@@ -366,7 +371,12 @@ func (p *Introspector) read() {
 	if snapshot.Metadata == nil {
 		snapshot.Metadata = map[string]TableMetadata{}
 	}
-	for _, m := range snapshot.Metadata {
+	client, _ := p.source.(*Client)
+	for id, m := range snapshot.Metadata {
+		if client != nil && client.config.IsAdobeQueryService() && m.Sections[adobeSparkTypesSection].State == "" {
+			delete(snapshot.Metadata, id)
+			continue
+		}
 		count := 0
 		if !validCachedColumns(m.Columns, 0, &count) {
 			p.warning = "Schema cache has invalid nested fields; live discovery will rebuild it"
@@ -383,6 +393,25 @@ func validCachedColumns(columns []Column, depth int, count *int) bool {
 	for _, col := range columns {
 		*count++
 		if *count > CatalogLimit || !validCachedColumns(col.Fields, depth+1, count) {
+			return false
+		}
+		if col.SparkType != nil {
+			sparkCount := 0
+			if !validCachedSparkType(*col.SparkType, 0, &sparkCount) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validCachedSparkType(node Property, depth int, count *int) bool {
+	*count++
+	if depth > 32 || *count > 1024 {
+		return false
+	}
+	for _, child := range node.Children {
+		if !validCachedSparkType(child, depth+1, count) {
 			return false
 		}
 	}

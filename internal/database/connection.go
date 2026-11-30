@@ -28,6 +28,8 @@ const (
 
 type Config struct {
 	Engine                                        Engine
+	AdobePreset                                   bool `json:",omitempty"`
+	AdobeAutoJSON                                 bool `json:",omitempty"`
 	Path                                          string
 	Host, Port, Database, User, Password, SSLMode string
 	Project, DatasetProject, Dataset, Location    string
@@ -37,6 +39,24 @@ type Config struct {
 	HiddenProjects                                []string        `json:",omitempty"`
 	ExplorerHiddenProjects                        map[string]bool `json:",omitempty"`
 	ExplorerHiddenSchemas                         map[string]bool `json:",omitempty"`
+}
+
+const AdobeQueryService = "Adobe Experience Platform Query Service"
+
+func (cfg Config) IsAdobeQueryService() bool {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cfg.Host), "."))
+	return cfg.Engine == PostgreSQL && (cfg.AdobePreset || strings.HasSuffix(host, ".platform-query.adobe.io"))
+}
+
+func (cfg Config) EngineLabel() string {
+	if cfg.IsAdobeQueryService() {
+		return "Adobe Query Service"
+	}
+	return string(cfg.Engine)
+}
+
+func (c *Client) SupportsPostgreSQLTools() bool {
+	return c != nil && c.Engine() == PostgreSQL && !c.config.IsAdobeQueryService()
 }
 
 type Table struct {
@@ -92,6 +112,9 @@ func (cfg Config) Validate() error {
 		case "verify-full", "verify-ca", "require", "prefer", "disable":
 		default:
 			return fmt.Errorf("choose a PostgreSQL SSL mode")
+		}
+		if cfg.IsAdobeQueryService() && (cfg.SSLMode == "prefer" || cfg.SSLMode == "disable") {
+			return fmt.Errorf("Adobe Query Service requires SSL")
 		}
 	case BigQuery:
 		if err := cfg.validateBigQueryAuth(); err != nil {
@@ -163,39 +186,24 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid PostgreSQL connection settings")
 		}
-		parsed.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+		parsed.DefaultQueryExecMode = pgx.QueryExecModeExec
+		if parsed.RuntimeParams == nil {
+			parsed.RuntimeParams = map[string]string{}
+		}
+		parsed.RuntimeParams["standard_conforming_strings"] = "on"
 		db := stdlib.OpenDB(*parsed)
-		db.SetMaxOpenConns(MaxQuerySessions + 1)
-		db.SetMaxIdleConns(1)
-		if err = db.PingContext(ctx); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("connect PostgreSQL: %w", err)
-		}
-		cfg.Password = ""
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			db.Close()
-			return nil, err
-		}
-		return &Client{db: db, session: conn, config: cfg}, nil
+		return connectSQLPools(ctx, cfg, db, stdlib.OpenDB(*parsed))
 	case MySQL:
 		db, err := sql.Open("mysql", cfg.mysqlDSN())
 		if err != nil {
 			return nil, fmt.Errorf("open MySQL: %w", err)
 		}
-		db.SetMaxOpenConns(MaxQuerySessions + 1)
-		db.SetMaxIdleConns(1)
-		if err = db.PingContext(ctx); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("connect MySQL: %w", err)
-		}
-		cfg.Password = ""
-		conn, err := db.Conn(ctx)
+		catalogDB, err := sql.Open("mysql", cfg.mysqlDSN())
 		if err != nil {
 			db.Close()
 			return nil, err
 		}
-		return &Client{db: db, session: conn, config: cfg}, nil
+		return connectSQLPools(ctx, cfg, db, catalogDB)
 	case BigQuery:
 		opts, err := bigQueryAuthOptions(ctx, cfg)
 		if err != nil {
@@ -313,11 +321,19 @@ func (c *Client) Objects(ctx context.Context) ([]Table, error) {
 		return out, nil
 	}
 	if c.Engine() == PostgreSQL {
-		rows, err := c.catalogQuery(ctx, `SELECT n.nspname, c.relname, c.relkind::text, COALESCE(pg_get_partkeydef(c.oid),'') FROM pg_catalog.pg_class c
+		const objectsSQL = `SELECT n.nspname, c.relname, c.relkind::text, %s FROM pg_catalog.pg_class c
  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
  WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND n.nspname NOT IN ('pg_catalog', 'information_schema')
- AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%'
- ORDER BY n.nspname, c.relname`)
+	AND n.nspname NOT LIKE 'pg_toast%%' AND n.nspname NOT LIKE 'pg_temp_%%'
+	ORDER BY n.nspname, c.relname`
+		partitionExpr := "''"
+		if c.SupportsPostgreSQLTools() {
+			partitionExpr = "COALESCE(pg_get_partkeydef(c.oid),'')"
+		}
+		rows, err := c.catalogQuery(ctx, fmt.Sprintf(objectsSQL, partitionExpr))
+		if err != nil && partitionExpr != "''" && strings.Contains(err.Error(), "pg_get_partkeydef") {
+			rows, err = c.catalogQuery(ctx, fmt.Sprintf(objectsSQL, "''"))
+		}
 		if err != nil {
 			return nil, err
 		}

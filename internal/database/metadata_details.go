@@ -2,10 +2,22 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func missingColumnDescription(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || !strings.Contains(pgErr.Message, "col_description") {
+		return false
+	}
+	// Query Service wraps Spark's undefined-routine error in a PostgreSQL error.
+	return pgErr.Code == "42883" || strings.Contains(pgErr.Message, "[UNRESOLVED_ROUTINE]")
+}
 
 func (c *Client) enrichMetadata(ctx context.Context, t Table, m *TableMetadata) error {
 	for i := range m.Columns {

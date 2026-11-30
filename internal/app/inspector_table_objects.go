@@ -51,6 +51,7 @@ func tableDefinitionItems(m database.TableMetadata, section string) []database.D
 	return items
 }
 func (a *App) inspectTableObject(t database.Table, section string, index int, d database.Definition) {
+	a.clearResultInspector()
 	name := tableDefinitionName(d, index)
 	a.inspectorDefinition = &tableObjectInspection{Table: t, Section: section, Index: index, Name: name, Object: d}
 	a.inspectorColumn = nil

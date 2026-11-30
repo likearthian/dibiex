@@ -50,6 +50,62 @@ func TestResultCellBlockUsesVisibleColumnOrder(t *testing.T) {
 	}
 }
 
+func TestThemeToggleUpdatesSelectedResultCells(t *testing.T) {
+	a := &App{explorerWidth: 260, editorPercent: 55, hideSearch: true, themeMode: "dark"}
+	a.addQuery("SELECT value")
+	a.finishTabQuery(a.currentEditor(), database.Result{
+		Columns: []string{"value"}, Rows: [][]string{{"selected result"}},
+	}, nil, "SELECT value", false, 1, 0, nil)
+	v := ui.NewTester(a.view, 1180, 780)
+	if err := v.Click("Switch to light theme"); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Click("selected result"); err != nil {
+		t.Fatal(err)
+	}
+	if a.themeMode != "light" || !a.grid.CellSelected(0, 1) ||
+		a.grid.CellsStyle.Cell != ui.Hex("#2457a5") || a.grid.CellsStyle.CellText != ui.Hex("#ffffff") {
+		t.Fatal("Light theme did not paint the selected cell with its contrasting colors")
+	}
+	if err := v.Click("Switch to dark theme"); err != nil {
+		t.Fatal(err)
+	}
+	if a.themeMode != "dark" || !a.grid.CellSelected(0, 1) || a.grid.CellsStyle != (ui.CellsStyle{}) {
+		t.Fatal("Dark theme did not restore its selection palette and keep the selected cell")
+	}
+}
+
+func TestSwitchFromConsoleResultsToTableView(t *testing.T) {
+	client, schemas := workspaceClient(t, "sample")
+	a := &App{explorerWidth: 260, editorPercent: 60, hideSearch: true}
+	a.installConnection(client, nil, schemas, "Local", "")
+	defer a.cancelConnections()
+	a.addQuery("SELECT 'console row'")
+	console := a.currentEditor()
+	consoleResult := database.Result{Columns: []string{"value"}, Rows: [][]string{{"console row"}}}
+	a.finishTabQuery(console, consoleResult, nil, "SELECT 'console row'", false, 1, 0, nil)
+	a.addQuery("SELECT * FROM sample")
+	table := a.currentEditor()
+	table.name = "sample"
+	table.tableView = &database.Table{Schema: "main", Name: "sample"}
+	tableResult := database.Result{Columns: []string{"value"}, Rows: [][]string{{"table row"}}}
+	a.finishTabQuery(table, tableResult, nil, "SELECT * FROM sample", false, 1, 0, nil)
+	a.selectQueryTab(0)
+	tester := ui.NewTester(a.view, 1180, 780)
+	for _, step := range []struct{ label, row string }{
+		{"sample", "table row"},
+		{"console.sql", "console row"},
+		{"sample", "table row"},
+	} {
+		if err := tester.Click(step.label); err != nil {
+			t.Fatal(err)
+		}
+		if !tester.HasText(step.row) {
+			t.Fatalf("%s did not show %q", step.label, step.row)
+		}
+	}
+}
+
 func TestResultPanelControlsAndRetainedState(t *testing.T) {
 	ui.RegisterFont(monoFont, "JetBrains Mono")
 	a := &App{explorerWidth: 260, editorPercent: 55, connection: "Neon", hideSearch: true}

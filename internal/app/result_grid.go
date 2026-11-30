@@ -148,18 +148,24 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 	if snapshot != nil {
 		v = &snapshot.view
 	}
+	result := a.result
+	projection := snapshot.flattenedGridResult()
+	flattened := projection != nil
+	if projection != nil {
+		result.Columns, result.ColumnTypes, result.Rows = projection.Columns, projection.ColumnTypes, projection.Rows
+	}
 	if v.order != nil && (v.orderFilter != v.filter || v.orderScope != v.scope || v.orderSort != v.sort) {
 		a.page = 0
 		a.resetResultSelection(v)
 	}
-	rows := resultRowOrder(a.result, v)
+	rows := resultRowOrder(result, v)
 	columns := []ui.TableColumn{{ID: "row-number", Title: "#", Width: 44, MinWidth: 36, Fixed: true, RowHeader: true}}
 	visible := []int{}
 	alignments := []ui.Align{ui.Start}
-	for i, name := range a.result.Columns {
+	for i, name := range result.Columns {
 		if !v.hidden[i] {
 			visible = append(visible, i)
-			icon := resultColumnIcon(a.result, i)
+			icon := resultColumnIcon(result, i)
 			align := ui.Start
 			if icon == "type-number" {
 				align = ui.End
@@ -188,11 +194,24 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			if toolButton(c, k, "sql-file", "Show result SQL", v.showSQL).Disabled(snapshot == nil).Clicked() {
 				v.showSQL = !v.showSQL
 			}
-			toolbarAction(c, k, "settings", "Result columns", k.muted).PopoverMenu(func(m *ui.Menu) {
+			toolbarAction(c, k, "settings", "Result columns", k.muted).PopoverMenuButton(func(m *ui.Menu) {
+				label := "Flatten nested columns"
+				if snapshot != nil && snapshot.showFlat {
+					label = "Show nested columns"
+				}
+				if m.Item(label).Disabled(snapshot == nil || len(result.Columns) == 0).Chosen() && snapshot != nil {
+					snapshot.showFlat = !snapshot.showFlat
+					switch {
+					case snapshot.showFlat && snapshot.flat == nil:
+						a.buildFlattenedResult(tab, snapshot)
+					case snapshot.flat != nil && len(snapshot.flat.result.Columns) > 0:
+						a.resetFlattenedGrid(tab, snapshot)
+					}
+				}
 				if m.Item("Show all columns").Chosen() {
 					v.hidden = nil
 				}
-				for i, name := range a.result.Columns {
+				for i, name := range result.Columns {
 					label := "Hide " + name
 					if v.hidden[i] {
 						label = "Show " + name
@@ -215,8 +234,20 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 				}
 			})
 			toolbarDivider(c, k)
-			if ui.Button(c, "Export Data…").Label("Export Data").Disabled(len(visible) == 0).Clicked() {
-				a.openResultExport(snapshot, rows, copyColumns)
+			export := ui.Button(c, "Export Data…").Label("Export Data").Disabled(len(visible) == 0)
+			if flattened {
+				export.Tooltip("Export the original query columns and rows")
+			}
+			if export.Clicked() {
+				if flattened {
+					originalColumns := make([]int, len(a.result.Columns))
+					for i := range originalColumns {
+						originalColumns[i] = i
+					}
+					a.openResultExport(snapshot, resultRowOrder(a.result, &resultView{}), originalColumns)
+				} else {
+					a.openResultExport(snapshot, rows, copyColumns)
+				}
 			}
 		})
 	})
@@ -224,14 +255,14 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 		sectionBar(c, k).Children(func() {
 			beforeFilter, beforeScope := v.filter, v.scope
 			label := "All columns"
-			if i, err := strconv.Atoi(v.scope); err == nil && i >= 0 && i < len(a.result.Columns) {
-				label = a.result.Columns[i]
+			if i, err := strconv.Atoi(v.scope); err == nil && i >= 0 && i < len(result.Columns) {
+				label = result.Columns[i]
 			}
 			ui.Button(c, label).MaxWidth(150).Label("Filter column").PopoverMenu(func(m *ui.Menu) {
 				if m.Item("All columns").Chosen() {
 					v.scope = ""
 				}
-				for i, name := range a.result.Columns {
+				for i, name := range result.Columns {
 					if m.Item(name).Chosen() {
 						v.scope = strconv.Itoa(i)
 					}
@@ -260,7 +291,7 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 	pages := max(1, (len(rows)+99)/100)
 	a.page = max(0, min(a.page, pages-1))
 	start := a.page * 100
-	if len(a.result.Columns) == 0 {
+	if len(result.Columns) == 0 {
 		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Icon(c, controlIcon("table")).Size(26, 26).TextColor(k.muted)
 			ui.Text(c, "No result set").FontSize(14).TextColor(k.text)
@@ -268,6 +299,11 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 		})
 	} else {
 		a.grid.Selected, a.grid.Selection, a.grid.CellSelect, a.grid.Sort = &a.selected, &v.selection, true, &v.sort
+		selection := ui.CellsStyle{}
+		if !c.Theme().Dark {
+			selection = ui.CellsStyle{Cell: ui.Hex("#2457a5"), CellText: ui.Hex("#ffffff"), Row: ui.Hex("#e8f0fd")}
+		}
+		a.grid.CellsStyle = selection
 		a.grid.HeaderMenu = func(m *ui.Menu, col int) {
 			if col <= 0 || col > len(visible) {
 				return
@@ -287,24 +323,35 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			}
 		}
 		a.grid.CellMenu = func(m *ui.Menu, row, col int) {
-			if start+row >= len(rows) {
+			if row < 0 || start+row >= len(rows) {
 				return
 			}
 			index := rows[start+row]
 			if m.Item("Copy selected cells as TSV").Disabled(v.selection.Len() == 0).Chosen() {
 				selectedRows, selectedCols := resultSelectedBlock(&a.grid, v, rows, visible, start)
 				if len(selectedRows) > 0 && len(selectedCols) > 0 {
-					mygo.Clipboard.WriteText(resultDelimited(a.result, selectedRows, selectedCols, '\t'))
+					mygo.Clipboard.WriteText(resultDelimited(result, selectedRows, selectedCols, '\t'))
 				}
 			}
-			if col > 0 && col <= len(visible) && m.Item("Copy cell").Chosen() {
-				mygo.Clipboard.WriteText(a.result.Rows[index][visible[col-1]])
+			if col > 0 && col <= len(visible) {
+				column := visible[col-1]
+				if m.Item("View nested value…").Chosen() {
+					a.openResultCell(result.Columns[column], result.Rows[index][column])
+				}
+				if m.Item("Copy cell").Chosen() {
+					mygo.Clipboard.WriteText(result.Rows[index][column])
+				}
 			}
 			if m.Item("Copy row as TSV").Chosen() {
-				mygo.Clipboard.WriteText(resultDelimited(a.result, []int{index}, copyColumns, '\t'))
+				mygo.Clipboard.WriteText(resultDelimited(result, []int{index}, copyColumns, '\t'))
 			}
 		}
 		prefs := a.ensureWorkspace().resultSettings.current
+		numberFormat := prefs.numberFormat()
+		numericColumns := make([]bool, len(result.Columns))
+		for i := range numericColumns {
+			numericColumns[i] = resultColumnIcon(result, i) == "type-number"
+		}
 		font, size, height := prefs.appearance()
 		padX, padY := c.Theme().Space(2.5), c.Theme().Space(1.5)
 		a.grid.HeaderCell = func(cell ui.Element, col int) {
@@ -313,21 +360,30 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			}
 			index := visible[col-1]
 			datatype := "Unknown"
-			if index < len(a.result.ColumnTypes) {
-				if name := strings.TrimSpace(a.result.ColumnTypes[index]); name != "" {
+			if index < len(result.ColumnTypes) {
+				if name := strings.TrimSpace(result.ColumnTypes[index]); name != "" {
 					datatype = name
 				}
 			}
-			cell.Tooltip(a.result.Columns[index] + " · " + datatype)
+			cell.Tooltip(result.Columns[index] + " · " + datatype)
 		}
-		ui.Table(c.Key(fmt.Sprintf("results:%p", snapshot)), &a.grid, columns, min(100, len(rows)-start), func(row, col int) {
+		previousSelection := a.selected
+		viewerRow, viewerCol := -1, -1
+		grid := ui.Table(c.Key(fmt.Sprintf("results:%p:%t", snapshot, flattened)), &a.grid, columns, min(100, len(rows)-start), func(row, col int) {
 			index := rows[start+row]
 			value, color := fmt.Sprint(index+1), k.muted
 			if col > 0 {
-				value, color = a.result.Rows[index][visible[col-1]], k.text
+				column := visible[col-1]
+				value, color = result.Rows[index][column], k.text
+				if numericColumns[column] {
+					value = numberFormat.format(value)
+				}
 			}
-			display := prefs.format(value)
-			ui.Row(c).FillWidth().Height(height).Justify(alignments[col]).AlignItems(ui.Center).Draw(func(p *ui.Painter, r ui.Rect) {
+			if selection.CellText != ui.Transparent && a.grid.CellSelected(row, col) {
+				color = selection.CellText
+			}
+			display := prefs.format(resultTextPreview(value))
+			cell := ui.Row(c).FillWidth().Height(height).Justify(alignments[col]).AlignItems(ui.Center).Draw(func(p *ui.Painter, r ui.Rect) {
 				if prefs.HideGridLines {
 					return
 				}
@@ -336,14 +392,36 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			}).Children(func() {
 				ui.Text(c, display).SingleLine().Tooltip(display).Font(font).FontSize(size).TextColor(color)
 			})
+			if col > 0 && cell.RowDoubleClicked() {
+				viewerRow, viewerCol = index, visible[col-1]
+			}
 		}).Grow(1).MinHeight(0)
+		if viewerRow >= 0 && a.resultCell == nil {
+			a.openResultCell(result.Columns[viewerCol], result.Rows[viewerRow][viewerCol])
+		}
+		if grid.Focused() && a.selected >= 0 && v.selection.Len() > 0 &&
+			(a.selected != previousSelection || grid.Changed() || grid.Clicked()) {
+			if !a.showInspector || a.filesDrawer || !a.inspectResultRows {
+				c.Invalidate()
+			}
+			a.inspectResultRows = true
+			a.openInspector()
+		}
 	}
 	sectionBar(c, k).Children(func() {
-		count := fmt.Sprintf("%d rows", len(a.result.Rows))
+		count := fmt.Sprintf("%d rows", len(result.Rows))
 		if v.filter != "" {
-			count = fmt.Sprintf("%d / %d rows", len(rows), len(a.result.Rows))
+			count = fmt.Sprintf("%d / %d rows", len(rows), len(result.Rows))
 		}
 		ui.Text(c, count).FontSize(11).TextColor(k.text)
+		if snapshot != nil && snapshot.showFlat {
+			switch {
+			case snapshot.flat == nil || !snapshot.flat.ready:
+				ui.Text(c, "Flattening nested columns…").FontSize(11).TextColor(k.muted)
+			case !flattened:
+				ui.Text(c, "No nested columns could be flattened").FontSize(11).TextColor(k.muted)
+			}
+		}
 		if a.result.Truncated {
 			ui.Text(c, "Limit reached").FontSize(11).TextColor(k.muted)
 		}
@@ -361,4 +439,11 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			a.resetResultSelection(v)
 		}
 	})
+	if a.inspectResultRows {
+		row := -1
+		if a.page*100 == start && a.selected >= 0 && a.selected < 100 && v.selection.Len() > 0 && start+a.selected < len(rows) {
+			row = rows[start+a.selected]
+		}
+		a.syncResultRow(snapshot, row)
+	}
 }

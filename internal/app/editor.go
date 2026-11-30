@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"dibiex/internal/database"
@@ -43,6 +45,11 @@ func queryErrorPosition(err error, sql string) (line, column int) {
 }
 
 type queryTab struct {
+	filePath           string
+	savedSQLHash       [sha256.Size]byte
+	draftText          string
+	draftHash          [sha256.Size]byte
+	draftVersion       uint64
 	completionCancel   context.CancelFunc
 	completionID       uint64
 	signatureCached    bool
@@ -53,6 +60,7 @@ type queryTab struct {
 	signatureDismissed bool
 	cursorFetch        bool
 	session            *database.Client
+	sessionUsedAt      time.Time
 	querySchemas       []database.Schema
 	execution          queryExecution
 	savedID            string
@@ -62,6 +70,37 @@ type queryTab struct {
 	engine             database.Engine
 	paramValues        map[string]queryParamValue
 	tableView          *database.Table
+}
+
+func (t *queryTab) sqlDraft() string {
+	version := t.state.Buffer.Version()
+	if t.draftHash == ([sha256.Size]byte{}) || t.draftVersion != version {
+		var sql strings.Builder
+		_, _ = t.state.Buffer.WriteTo(&sql)
+		t.draftText = sql.String()
+		t.draftHash = sha256.Sum256([]byte(t.draftText))
+		t.draftVersion = version
+	}
+	return t.draftText
+}
+
+func (t *queryTab) unsaved() bool {
+	if t.tableView != nil || t.state.Buffer == nil {
+		return false
+	}
+	sql := t.sqlDraft()
+	if t.savedID != "" || t.filePath != "" {
+		return t.draftHash != t.savedSQLHash
+	}
+	return strings.TrimSpace(sql) != ""
+}
+
+func newQueryTab(id int, name, sql string) *queryTab {
+	return &queryTab{
+		id: id, name: name,
+		state:     editor.State{Buffer: editor.NewBuffer(sql), Font: ui.Font{Family: "JetBrains Mono"}, Label: "SQL query editor"},
+		execution: queryExecution{status: "Ready", selected: -1, line: 1},
+	}
 }
 
 func (a *App) currentEditor() *queryTab {
@@ -79,10 +118,9 @@ func (a *App) addQuery(sql string) {
 	if a.nextTab > 1 {
 		name = fmt.Sprintf("query-%d.sql", a.nextTab)
 	}
-	a.tabs = append(a.tabs, &queryTab{id: a.nextTab, name: name, state: editor.State{Buffer: editor.NewBuffer(sql), Font: ui.Font{Family: "JetBrains Mono", Size: 13}, Label: "SQL query editor"}})
+	a.tabs = append(a.tabs, newQueryTab(a.nextTab, name, sql))
 	a.activeTab = len(a.tabs) - 1
 	tab := a.tabs[a.activeTab]
-	tab.execution = queryExecution{status: "Ready", selected: -1, line: 1}
 	if previous == nil {
 		a.storeQueryView(tab)
 	}
@@ -107,7 +145,13 @@ func (a *App) querySQL() string {
 	sel := t.state.Selection()
 	start, end := min(sel.Anchor, sel.Head), max(sel.Anchor, sel.Head)
 	if start == end {
-		start, end = statementRange(sql, start, a.client.Engine())
+		engine := a.client.Engine()
+		if a.client == nil {
+			if saved, ok := a.queryReconnectConnection(); ok {
+				engine = saved.Config.Engine
+			}
+		}
+		start, end = statementRange(sql, start, engine)
 	}
 	a.executionLine = 1 + strings.Count(sql[:start], "\n")
 	return sql[start:end]
@@ -119,6 +163,7 @@ func (a *App) sqlEditor(c *ui.Context) {
 		return
 	}
 	k := paletteOf(c)
+	t.state.Font.Size = a.ensureWorkspace().resultSettings.current.editorFontSize()
 	t.state.Theme = editor.DefaultTheme(c.Theme())
 	t.state.Theme.Background = k.editor
 	t.state.Theme.ActiveLine = k.header.Alpha(.65)
@@ -205,7 +250,7 @@ func (a *App) sqlEditor(c *ui.Context) {
 			}
 		}
 	})
-	a.query = t.state.Buffer.String()
+	a.query = t.sqlDraft()
 }
 
 // sqlLineComment reports a line-comment start at i. MySQL only treats "--" as

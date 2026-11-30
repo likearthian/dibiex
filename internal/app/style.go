@@ -6,7 +6,7 @@ func paneOutline(c *ui.Context) ui.Color {
 	if c.Theme().Dark {
 		return ui.Hex("#424449")
 	}
-	return ui.Hex("#dfe1e5")
+	return ui.Hex("#d9d9d9")
 }
 
 type palette struct {
@@ -17,7 +17,19 @@ func paletteOf(c *ui.Context) palette {
 	if c.Theme().Dark {
 		return palette{ui.Hex("#252629"), ui.Hex("#252629"), ui.Hex("#191a1c"), ui.Hex("#191a1c"), ui.Hex("#2e3033"), ui.Hex("#d5d7db"), ui.Hex("#92969f"), ui.Hex("#ef8585"), ui.Hex("#6a9bfa"), ui.Hex("#2c4774"), ui.Hex("#65aa75")}
 	}
-	return palette{ui.Hex("#f2f3f5"), ui.Hex("#e9ebef"), ui.Hex("#f7f8fa"), ui.Hex("#ffffff"), ui.Hex("#dfe1e5"), ui.Hex("#27282e"), ui.Hex("#737782"), ui.Hex("#c44242"), ui.Hex("#3574f0"), ui.Hex("#dce8fc"), ui.Hex("#388550")}
+	return palette{
+		bg: ui.Hex("#f0f0f0"), header: ui.Hex("#e8e8e8"), panel: ui.Hex("#f6f6f6"),
+		editor: ui.Hex("#ffffff"), border: ui.Hex("#d9d9d9"), text: ui.Hex("#272727"),
+		muted: ui.Hex("#696969"), danger: ui.Hex("#c44242"), accent: ui.Hex("#3574f0"),
+		selected: ui.Hex("#dce8fc"), green: ui.Hex("#388550"),
+	}
+}
+
+func chromeBackground(c *ui.Context, color ui.Color) ui.Color {
+	if c.Vibrancy() {
+		return ui.Transparent
+	}
+	return color
 }
 func sectionBar(c *ui.Context, k palette) ui.Element {
 	return ui.Row(c).Height(36).Padding(0, 10).Gap(6).AlignItems(ui.Center).Background(k.panel).BorderWidth(0, 0, 1, 0).BorderColor(k.border)

@@ -2,96 +2,77 @@ package app
 
 import (
 	"testing"
+	"time"
 
-	"dibiex/internal/database"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestCombinedWorkspaceTabsAndFiles(t *testing.T) {
-	first, firstSchemas := workspaceClient(t, "first")
-	second, secondSchemas := workspaceClient(t, "second")
-	a := &App{explorerWidth: 260, editorPercent: 60, hideResults: true, showFiles: true, hideSearch: true}
-	a.installConnection(first, nil, firstSchemas, "Development", "")
-	a.addQuery("SELECT 'first' AS source")
-	a.result = database.Result{Columns: []string{"source"}, Rows: [][]string{{"first"}}}
-	b := a.installConnection(second, nil, secondSchemas, "Analytics", "")
-	b.addQuery("SELECT 'second' AS source")
-	b.result = database.Result{Columns: []string{"source"}, Rows: [][]string{{"second"}}}
-	defer a.cancelConnections()
-	v := ui.NewTester(a.view, 1472, 884)
-	for _, label := range []string{"console.sql · Development", "console.sql · Analytics", "Console folder Development", "Console folder Analytics", "Open console console.sql · Development", "Open console console.sql · Analytics"} {
-		if _, ok := v.Find(label); !ok {
-			t.Fatalf("combined workspace missing %s", label)
-		}
+func TestQueryTabOverflow(t *testing.T) {
+	a := &App{hideExplorer: true, hideResults: true}
+	a.addQuery("SELECT 1")
+	view := ui.NewTester(a.view, 800, 600)
+	const left = "Scroll query tabs left"
+	const right = "Scroll query tabs right"
+	if _, ok := view.Find(right); ok {
+		t.Fatal("a fitting tab showed overflow controls")
 	}
-	for _, step := range []struct {
-		label  string
-		owner  *App
-		source string
-	}{
-		{"console.sql · Development", a, "first"},
-		{"console.sql · Analytics", b, "second"},
-		{"Open console console.sql · Development", a, "first"},
-		{"Open console console.sql · Analytics", b, "second"},
-	} {
-		if err := v.Click(step.label); err != nil {
-			t.Fatal(err)
-		}
-		if a.connectionWorkspace.active != step.owner || !step.owner.showFiles || step.owner.result.Rows[0][0] != step.source {
-			t.Fatalf("%s selected the wrong connection or hid Files", step.label)
-		}
-		result, err := step.owner.client.Query(step.owner.connectionContext(), step.owner.querySQL())
-		if err != nil || result.Rows[0][0] != step.source {
-			t.Fatalf("tab routed SQL to the wrong connection: %v", err)
-		}
+	for range 5 {
+		a.addQuery("SELECT 2")
 	}
-	if err := v.Click("Toggle consoles for Development"); err != nil {
+	view.Frame()
+	w := a.ensureWorkspace()
+	if _, ok := view.Find(left); !ok {
+		t.Fatal("overflow did not show the left arrow")
+	}
+	if _, ok := view.Find(right); !ok {
+		t.Fatal("overflow did not show the right arrow")
+	}
+	if w.tabScroll.X != w.tabScroll.MaxX {
+		t.Fatal("the newly selected last tab was not fully revealed")
+	}
+	w.tabScroll.X = 0
+	view.Frame()
+	viewport, ok := view.Find("Query tabs")
+	if !ok {
+		t.Fatal("query tab viewport is missing")
+	}
+	view.Wheel(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 90)
+	view.Wheel(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 30)
+	view.Advance(80 * time.Millisecond)
+	if w.tabScroll.X <= 0 || w.tabScroll.X >= 120 {
+		t.Fatal("wheel scrolling did not glide through an intermediate offset")
+	}
+	view.Advance(time.Second)
+	afterWheel := w.tabScroll.X
+	if afterWheel != 120 {
+		t.Fatal("successive wheel notches did not accumulate")
+	}
+	if err := view.Click(right); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := v.Find("Open console console.sql · Development"); ok {
-		t.Fatal("folder did not collapse")
+	view.Advance(time.Second)
+	afterRight := w.tabScroll.X
+	if afterRight <= afterWheel {
+		t.Fatal("right arrow did not advance the tab strip")
 	}
-	if _, ok := v.Find("Open console console.sql · Analytics"); !ok {
-		t.Fatal("collapsing one connection hid another's files")
-	}
-	if _, ok := v.Find("console.sql · Development"); !ok {
-		t.Fatal("collapsing a folder hid its query tab")
-	}
-	if err := v.Click("Console folder Development"); err != nil {
+	if err := view.Click(left); err != nil {
 		t.Fatal(err)
 	}
-	if !a.filesGroupClosed {
-		t.Fatal("folder body expanded the tree")
+	view.Advance(time.Second)
+	if w.tabScroll.X >= afterRight {
+		t.Fatal("left arrow did not go back")
 	}
-	tabRect, _ := v.Find("console.sql · Analytics")
-	v.Move(tabRect.X+tabRect.W/2, tabRect.Y+tabRect.H/2)
-	if err := v.Click("Close tab console.sql · Analytics"); err != nil {
-		t.Fatal(err)
+	beforePrecise := w.tabScroll.X
+	view.Scroll(viewport.X+viewport.W/2, viewport.Y+viewport.H/2, 0, 15)
+	if w.tabScroll.X != beforePrecise+15 {
+		t.Fatal("precise scrolling should follow the trackpad immediately")
 	}
-	if len(b.tabs) != 0 || len(a.tabs) != 1 || a.connectionWorkspace.active != a || len(a.workspaceTabs()) != 1 {
-		t.Fatal("closing the last console in one connection recreated it or closed another connection's tab")
+	view.SetSize(1600, 600)
+	if _, ok := view.Find(right); ok || w.tabScroll.X != 0 {
+		t.Fatal("widening the viewport did not clear overflow")
 	}
-	if a.client != first || b.client != second {
-		t.Fatal("closing a tab closed its connection")
-	}
-	if _, err := second.Query(b.connectionContext(), "SELECT * FROM second"); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestNewConnectionDoesNotRetargetDisconnectedDrafts(t *testing.T) {
-	first, schemas := workspaceClient(t, "original")
-	second, otherSchemas := workspaceClient(t, "replacement")
-	a := &App{}
-	a.installConnection(first, nil, schemas, "Original", "")
-	a.addQuery("SELECT * FROM original")
-	<-a.disconnectConnection()
-	b := a.installConnection(second, nil, otherSchemas, "Other", "")
-	defer a.cancelConnections()
-	if b == a || a.client != nil || a.workspaceName() != "Original" || a.querySQL() != "SELECT * FROM original" {
-		t.Fatal("opening another connection reassigned disconnected drafts")
-	}
-	if b.workspaceName() != "Other" || b.client != second {
-		t.Fatal("new connection did not get its own workspace")
+	view.SetSize(800, 600)
+	if _, ok := view.Find(right); !ok {
+		t.Fatal("narrowing the viewport did not restore overflow")
 	}
 }

@@ -151,7 +151,7 @@ func (a *App) columnTree(c *ui.Context, k palette, columns []database.Column, sc
 			})
 			ui.Text(c, col.Name).SingleLine().MinWidth(0).FontSize(13).TextColor(k.text)
 			ui.Text(c, columnAnnotation(col)).Label("Column details for " + col.Name).SingleLine().Grow(1).MinWidth(0).FontSize(11).TextColor(k.muted)
-			if path == "" && editablePostgreSQLTable(a.client.Engine(), table) {
+			if path == "" && a.client.SupportsPostgreSQLTools() && editablePostgreSQLTable(a.client.Engine(), table) {
 				objectActions(c, k, row, "column "+table.Label()+"."+col.Name, func(m *ui.Menu) {
 					if m.Item("Edit column…").Disabled(a.client == nil).Chosen() {
 						a.openColumnEditor(table, col.Name)

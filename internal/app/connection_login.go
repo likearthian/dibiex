@@ -28,6 +28,10 @@ func (a *App) availableConnections() []savedConnection {
 }
 
 func (a *App) requestConnection(saved savedConnection, reconnect bool) {
+	a.requestConnectionForQuery(saved, reconnect, nil)
+}
+
+func (a *App) requestConnectionForQuery(saved savedConnection, reconnect bool, query *queryReconnect) {
 	if a.connectionStoreBusy || a.closed {
 		return
 	}
@@ -66,6 +70,7 @@ func (a *App) requestConnection(saved savedConnection, reconnect bool) {
 	}
 	target.connectionForm = connectionForm{name: saved.Name, originalName: saved.Name, engine: string(cfg.Engine), config: cfg, maxBytes: strconv.FormatInt(cfg.MaxBytesBilled, 10), passwordMode: mode}
 	if (cfg.Engine == database.PostgreSQL || cfg.Engine == database.MySQL) && !remembered {
+		target.reconnectQuery = query
 		target.connectionForm.credentialsOnly = true
 		target.showConnection = true
 		return
@@ -75,6 +80,7 @@ func (a *App) requestConnection(saved savedConnection, reconnect bool) {
 		target.pendingToasts = append(target.pendingToasts, ui.Toast{Title: "Connection failed", Description: err.Error(), Type: "error"})
 		return
 	}
+	target.reconnectQuery = query
 	target.connect(cfg)
 }
 
@@ -116,5 +122,6 @@ func (a *App) loginDialog(c *ui.Context, k palette) {
 	})
 	if wasOpen && !a.showConnection {
 		form.config.Password = ""
+		a.reconnectQuery = nil
 	}
 }

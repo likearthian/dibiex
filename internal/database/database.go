@@ -18,17 +18,25 @@ import (
 )
 
 const MaxRows = 1000
-const maxCellBytes = 4096
+const MaxInteractiveCellBytes = 256 << 10
 const maxResultBytes = 8 << 20
 
 type Result struct {
 	Columns      []string
 	ColumnTypes  []string
+	RecordFields map[int][]ResultField
 	Rows         [][]string
 	Elapsed      time.Duration
 	Truncated    bool
 	More         bool
 	RowsAffected int64
+}
+
+// ResultField describes a field in a positional query result record.
+// Repeated fields are leaves for display purposes.
+type ResultField struct {
+	Name, Type string
+	Fields     []ResultField
 }
 
 type Client struct {
@@ -43,6 +51,7 @@ type Client struct {
 	closeOnce  sync.Once
 	closeErr   error
 	db         *sql.DB
+	catalogDB  *sql.DB
 	bq         *bigquery.Client
 	bqAPI      *bqapi.Service
 	config     Config
@@ -105,17 +114,36 @@ func (c *Client) Query(ctx context.Context, statement string) (out Result, err e
 	if err := c.closePostgreSQLCursor(); err != nil {
 		return out, err
 	}
-	return c.query(ctx, statement, MaxRows, maxCellBytes, maxResultBytes)
+	return c.query(ctx, statement, MaxRows, MaxInteractiveCellBytes, maxResultBytes)
 }
 
 const CatalogLimit = 10000
 
 func (c *Client) catalogQuery(ctx context.Context, statement string) (Result, error) {
 	out, err := c.query(ctx, statement, CatalogLimit, 1<<20, 32<<20)
+	if c.catalogDB != nil && ctx.Err() == nil && IsSQLSessionClosed(err) {
+		out, err = c.query(ctx, statement, CatalogLimit, 1<<20, 32<<20)
+	}
 	if err == nil && out.Truncated {
 		err = fmt.Errorf("schema metadata exceeds the bounded catalog limit")
 	}
 	return out, err
+}
+
+type sqlQueryExecutor interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func (c *Client) sqlExecutor() sqlQueryExecutor {
+	if c.session != nil {
+		return c.session
+	}
+	if c.catalogDB != nil {
+		return c.catalogDB
+	}
+	return c.db
 }
 
 func (c *Client) query(ctx context.Context, statement string, maxRows, cellBytes, resultBytes int) (out Result, err error) {
@@ -127,12 +155,7 @@ func (c *Client) query(ctx context.Context, statement string, maxRows, cellBytes
 	}
 	started := time.Now()
 	defer func() { out.Elapsed = time.Since(started) }()
-	var rows *sql.Rows
-	if c.session != nil {
-		rows, err = c.session.QueryContext(ctx, statement)
-	} else {
-		rows, err = c.db.QueryContext(ctx, statement)
-	}
+	rows, err := c.sqlExecutor().QueryContext(ctx, statement)
 	if err != nil {
 		return out, fmt.Errorf("query: %w", err)
 	}
@@ -192,7 +215,7 @@ func (c *Client) query(ctx context.Context, statement string, maxRows, cellBytes
 				}
 			}
 			value = driverCellValue(c.Engine(), value, types[i].DatabaseTypeName())
-			if cellBytes == maxCellBytes {
+			if cellBytes == MaxInteractiveCellBytes {
 				row[i] = formatCell(value)
 			} else {
 				if value == nil {
@@ -255,12 +278,7 @@ func (c *Client) ExecuteResult(ctx context.Context, statement string) (out Resul
 		}
 		return out, err
 	}
-	var result sql.Result
-	if c.session != nil {
-		result, err = c.session.ExecContext(ctx, statement)
-	} else {
-		result, err = c.db.ExecContext(ctx, statement)
-	}
+	result, err := c.sqlExecutor().ExecContext(ctx, statement)
 	if err != nil {
 		err = fmt.Errorf("execute: %w", err)
 	} else {

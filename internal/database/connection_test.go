@@ -45,6 +45,28 @@ func TestConnectionValidationAndQuoting(t *testing.T) {
 	}
 }
 
+func TestInteractiveQueryPreservesLongCellsAndBoundsUTF8(t *testing.T) {
+	ctx := context.Background()
+	client, err := Open(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	value := strings.Repeat("x", 96<<10)
+	result, err := client.Query(ctx, "SELECT "+sqlLiteral(value)+" AS value")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 1 || result.Rows[0][0] != value {
+		t.Fatal("interactive query altered a value below the cell limit")
+	}
+	prefix := strings.Repeat("x", MaxInteractiveCellBytes-1)
+	if got := formatCell(prefix + "é" + "tail"); got != prefix+"…" {
+		t.Fatal("cell truncation did not preserve the UTF-8 boundary")
+	}
+}
+
 func TestPostgreSQLIntegration(t *testing.T) {
 	dsn := os.Getenv("DBCRAFT_POSTGRES_DSN")
 	if dsn == "" {

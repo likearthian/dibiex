@@ -16,12 +16,16 @@ func TestSQLiteExportStreamsBeyondGridAndCellLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	sql := `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2505) SELECT i, printf('%06000d', i), NULL, x'00ff' FROM n ORDER BY i; -- full export`
+	longCellBytes := MaxInteractiveCellBytes + 100
+	sql := `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2505)
+SELECT i, printf('%0*d', CASE WHEN i=1 THEN ` + strconv.Itoa(longCellBytes) + ` ELSE 6000 END, i), NULL, x'00ff'
+FROM n ORDER BY i; -- full export`
 	grid, err := c.Query(ctx, sql)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(grid.Rows) != 1000 || !grid.Truncated || len(grid.Rows[0][1]) >= 6000 {
+	if len(grid.Rows) != 1000 || !grid.Truncated || len(grid.Rows[0][1]) != MaxInteractiveCellBytes+len("…") ||
+		!strings.HasSuffix(grid.Rows[0][1], "…") || len(grid.Rows[1][1]) != 6000 {
 		t.Fatal("grid limits unexpectedly changed")
 	}
 	count := 0
@@ -38,8 +42,12 @@ func TestSQLiteExportStreamsBeyondGridAndCellLimits(t *testing.T) {
 				return e
 			}
 			count++
-			if row[0] != strconv.Itoa(count) || len(row[1]) != 6000 || row[2] != "NULL" || row[3] != "<BLOB 2 bytes>" {
-				t.Fatalf("export lost complete values: %q", row)
+			expectedBytes := 6000
+			if count == 1 {
+				expectedBytes = longCellBytes
+			}
+			if row[0] != strconv.Itoa(count) || len(row[1]) != expectedBytes || row[2] != "NULL" || row[3] != "<BLOB 2 bytes>" {
+				t.Fatalf("export lost complete values in row %d (text length %d)", count, len(row[1]))
 			}
 		}
 	})

@@ -22,7 +22,7 @@ type tableDataForm struct {
 }
 
 func (a *App) openTableData(t database.Table, mode string) {
-	if a.client == nil || a.client.Engine() != database.PostgreSQL {
+	if a.client == nil || !a.client.SupportsPostgreSQLTools() {
 		return
 	}
 	a.activateConnection()

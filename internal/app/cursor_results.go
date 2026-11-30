@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql/driver"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -117,7 +115,7 @@ func (a *App) fetchCursorResult(tab *queryTab, target *queryResultTab) {
 	go func() {
 		defer cancel()
 		batch, err := cursor.Fetch(ctx, database.PostgreSQLCursorMaxRows-len(previous.Rows), database.PostgreSQLCursorMaxBytes-bytes)
-		deadSession := errors.Is(err, driver.ErrBadConn)
+		deadSession := database.IsSQLSessionClosed(err)
 		if deadSession && session != nil {
 			_ = session.Close()
 		}
@@ -144,6 +142,7 @@ func (a *App) fetchCursorResult(tab *queryTab, target *queryResultTab) {
 				tab.session = nil
 				tab.querySchemas = nil
 			}
+			tab.sessionUsedAt = time.Now()
 			a.finishCursorFetch(tab, target, previous, batch, err)
 		})
 	}()
@@ -163,6 +162,15 @@ func (a *App) finishCursorFetch(tab *queryTab, target *queryResultTab, previous,
 		target.result.Rows = combined
 		target.result.More, target.result.Truncated = batch.More, batch.Truncated
 		target.result.Elapsed += batch.Elapsed
+		if len(batch.Rows) > 0 {
+			if target.flattenedGridResult() != nil {
+				a.resetFlattenedGrid(tab, target)
+			}
+			target.flat = nil
+			if target.showFlat {
+				a.buildFlattenedResult(tab, target)
+			}
+		}
 		e.status = fmt.Sprintf("%d rows loaded", len(combined))
 		if batch.More {
 			e.status += " · more available"

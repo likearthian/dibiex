@@ -35,6 +35,65 @@ func findCompletion(items []editor.Completion, label string) *editor.Completion 
 	return nil
 }
 
+func TestAdobeStructCompletion(t *testing.T) {
+	events := database.Table{Name: "ioh_buy_intent_event_dataset", Kind: "table"}
+	other := database.Table{Name: "other_events", Kind: "table"}
+	schemas := []database.Schema{{Loaded: true, Tables: []database.Table{events, other}}}
+	tenant := database.Column{Name: "_ptindosattbk", Type: "81", SparkType: &database.Property{Value: "struct", Children: []database.Property{
+		{Name: "buyIntent", Value: "struct", Children: []database.Property{
+			{Name: "offerType", Value: "string"},
+			{Name: "transactionId", Value: "bigint"},
+			{Name: "order", Value: "struct", Children: []database.Property{{Name: "price", Value: "decimal(10,2)"}}},
+			{Name: "30_day_value", Value: "bigint"},
+		}},
+		{Name: "iohIdentities", Value: "map", Children: []database.Property{{Name: "Value", Value: "string"}}},
+		{Name: "offerRequest", Value: "array", Children: []database.Property{{Name: "Element", Value: "struct"}}},
+	}}}
+	eventMeta := database.TableMetadata{Columns: []database.Column{tenant}}
+	for _, tc := range []struct {
+		sql, label, insert, detail string
+		wantMissing                string
+		otherColumns               []database.Column
+		nonAdobe                   bool
+	}{
+		{sql: "SELECT _ptindosattbk.| FROM ioh_buy_intent_event_dataset", label: "buyIntent", insert: "buyIntent", detail: "struct"},
+		{sql: "SELECT _ptindosattbk.buyIntent.tra| FROM ioh_buy_intent_event_dataset", label: "transactionId", insert: "transactionId", detail: "bigint"},
+		{sql: "SELECT e._ptindosattbk.buyIntent.| FROM ioh_buy_intent_event_dataset e", label: "offerType", insert: "offerType", detail: "string"},
+		{sql: "SELECT e._ptindosattbk.buyIntent.or| FROM ioh_buy_intent_event_dataset e", label: "order", insert: "`order`", detail: "struct"},
+		{sql: "SELECT e._ptindosattbk.buyIntent.| FROM ioh_buy_intent_event_dataset e", label: "30_day_value", insert: "`30_day_value`", detail: "bigint"},
+		{sql: "SELECT e._ptindosattbk.buyIntent.`order`.| FROM ioh_buy_intent_event_dataset e", label: "price", insert: "price", detail: "decimal(10,2)"},
+		{sql: "WITH x AS (SELECT _ptindosattbk.buyIntent AS intent FROM ioh_buy_intent_event_dataset) SELECT x.intent.| FROM x", label: "offerType", insert: "offerType", detail: "string"},
+		{sql: "SELECT _ptindosattbk.iohIdentities.| FROM ioh_buy_intent_event_dataset"},
+		{sql: "SELECT _ptindosattbk.offerRequest.| FROM ioh_buy_intent_event_dataset"},
+		{sql: "SELECT _ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", otherColumns: []database.Column{tenant}},
+		{sql: "SELECT _ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", wantMissing: other.Name},
+		{sql: "SELECT e._ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", label: "buyIntent", insert: "buyIntent", detail: "struct"},
+		{sql: "SELECT o._ptindosattbk.buyIntent.| FROM other_events o", wantMissing: other.Name},
+		{sql: "SELECT e._ptindosattbk.| FROM ioh_buy_intent_event_dataset e", nonAdobe: true},
+	} {
+		t.Run(tc.sql, func(t *testing.T) {
+			meta := map[string]database.TableMetadata{events.ID(): eventMeta}
+			if tc.otherColumns != nil {
+				meta[other.ID()] = database.TableMetadata{Columns: tc.otherColumns}
+			}
+			offset := strings.IndexByte(tc.sql, '|')
+			ctx := sqlCompletionContext(strings.Replace(tc.sql, "|", "", 1), offset, database.PostgreSQL)
+			ctx.adobe = !tc.nonAdobe
+			items, missing := sqlCompletions(ctx, database.PostgreSQL, schemas, meta)
+			if tc.label == "" {
+				if len(items) != 0 {
+					t.Fatalf("unexpected completions: %+v", items)
+				}
+			} else if got := findCompletion(items, tc.label); got == nil || got.Insert != tc.insert || got.Detail != tc.detail {
+				t.Fatalf("wanted %q -> %q (%s); got %+v", tc.label, tc.insert, tc.detail, items)
+			}
+			if tc.wantMissing == "" && len(missing) != 0 || tc.wantMissing != "" && (len(missing) != 1 || missing[0].Name != tc.wantMissing) {
+				t.Fatalf("wanted missing table %q; got %+v", tc.wantMissing, missing)
+			}
+		})
+	}
+}
+
 func TestSQLCompletionContext(t *testing.T) {
 	schemas, metadata := completionFixture()
 	for _, tc := range []struct{ sql, want, insert, absent string }{

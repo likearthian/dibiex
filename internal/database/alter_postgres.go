@@ -134,10 +134,7 @@ func (c *Client) PostgreSQLColumnDefinition(ctx context.Context, t Table, name s
 	if c.Engine() != PostgreSQL {
 		return PostgreSQLColumnEdit{}, fmt.Errorf("column editing requires PostgreSQL")
 	}
-	if c.session != nil {
-		return readPostgreSQLColumn(ctx, c.session, t, name)
-	}
-	return readPostgreSQLColumn(ctx, c.db, t, name)
+	return readPostgreSQLColumn(ctx, c.sqlExecutor(), t, name)
 }
 
 // Own one idle connection and transaction; never commit an editor transaction.

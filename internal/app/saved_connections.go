@@ -212,7 +212,8 @@ func (a *App) saveConnection() {
 	active := target.hasConnection() && (target.connectionLabel() == original || (original == "" && sameConnection(target.client.Settings(), cfg)))
 	a.saveConnectionsWithCredentials(connections, changes, func() {
 		if active && target.client == expected {
-			if sameConnection(target.client.Settings(), cfg) {
+			current := target.client.Settings()
+			if sameConnection(current, cfg) && current.AdobeAutoJSON == cfg.AdobeAutoJSON {
 				target.connection = name
 			} else {
 				target.disconnectConnection()
@@ -269,6 +270,13 @@ func (a *App) testConnection() {
 		defer cancel()
 		client, err := database.Connect(ctx, cfg)
 		if client != nil {
+			if err == nil && cfg.IsAdobeQueryService() && cfg.AdobeAutoJSON {
+				var session *database.Client
+				session, err = client.NewInteractiveQuerySession(ctx)
+				if session != nil {
+					session.Close()
+				}
+			}
 			client.Close()
 		}
 		a.win.Update(func() {

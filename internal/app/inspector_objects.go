@@ -31,6 +31,7 @@ func nativeProperty(properties []database.Property, name string) string {
 func sequenceDataType(d database.Definition) string { return nativeProperty(d.Properties, "data_type") }
 
 func (a *App) inspectCatalogObject(scope string, d database.Definition, groups ...string) {
+	a.clearResultInspector()
 	group := d.Kind
 	if len(groups) > 0 {
 		group = groups[0]
