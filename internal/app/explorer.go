@@ -16,6 +16,7 @@ func (a *App) applyCatalog(schemas []database.Schema, reset bool) {
 	}
 	if reset {
 		a.explorerSearch = explorerSchemaSearch{}
+		a.searchDisclosure = explorerSearchDisclosure{}
 	}
 	a.schemaErrors = map[string]string{}
 	for _, s := range schemas {
@@ -152,9 +153,8 @@ func (a *App) treeNode(c *ui.Context, k palette, key, label, glyph string, depth
 	if strings.HasPrefix(key, "group:") {
 		displayLabel = strings.ToLower(label)
 	}
-	if a.filter != "" || a.scopedSearchOpens(key) {
-		closed = false
-	}
+	reveal := a.filter != "" || a.scopedSearchOpens(key)
+	open := a.explorerBranchOpen(key, !closed, reveal)
 	row := ui.Row(c.Key(key)).FillWidth().MinWidth(0).Height(28).Padding(0, 6, 0, 8+float32(depth*18)).Gap(6).AlignItems(ui.Center).Focusable().Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Select " + label).Tooltip(label)
 	if a.selectedTree == key {
 		row.Background(k.border).Radius(4)
@@ -163,9 +163,14 @@ func (a *App) treeNode(c *ui.Context, k palette, key, label, glyph string, depth
 	}
 	toggled := false
 	row.Children(func() {
-		if treeChevron(c, k, !closed, "Toggle "+label).Clicked() {
+		if treeChevron(c, k, open, "Toggle "+label).Clicked() {
 			a.activateConnection()
-			a.treeClosed[key] = !a.treeClosed[key]
+			open = !open
+			if reveal {
+				a.setSearchBranchOpen(key, open)
+			} else {
+				a.treeClosed[key] = !open
+			}
 			a.catalogPicker.open = false
 			toggled = true
 		}
@@ -214,7 +219,7 @@ func (a *App) treeNode(c *ui.Context, k palette, key, label, glyph string, depth
 		a.selectedTree = key
 		a.selectTreePath(key, label)
 	}
-	return !closed
+	return open
 }
 func tableGroup(table database.Table) string {
 	if table.Kind == "" {
@@ -248,9 +253,14 @@ func (a *App) sidebar(c *ui.Context, k palette) {
 				a.addQuery("")
 			}
 			if toolbarAction(c, k, "collapse", "Collapse database objects", k.muted).Clicked() {
-				for key := range a.treeClosed {
-					if key != "connection" {
-						a.treeClosed[key] = true
+				if a.filter != "" || a.explorerSearch.schemaID != "" {
+					state := a.searchTreeDisclosure()
+					state.open, state.collapsed = nil, true
+				} else {
+					for key := range a.treeClosed {
+						if key != "connection" {
+							a.treeClosed[key] = true
+						}
 					}
 				}
 			}
@@ -394,10 +404,9 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		}
 		shown++
 		key := "schema:" + schema.ID()
-		wasClosed := a.treeClosed[key]
+		wasOpen := a.explorerBranchOpen(key, !a.treeClosed[key], filter != "" || scoped)
 		open := a.treeNode(c, k, key, schema.Name, "folder-open", 1+shift, -1, func(m *ui.Menu) { a.schemaMenu(m, schema, index) })
-		expanded := wasClosed && !a.treeClosed[key]
-		if !schema.Loaded && (expanded || (!a.treeClosed[key] || scoped) && a.schemaErrors[schema.ID()] == "") {
+		if !schema.Loaded && open && (!wasOpen || a.schemaErrors[schema.ID()] == "") {
 			a.loadSchema(index)
 		}
 		if !open {
@@ -450,6 +459,9 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 			visible := min(len(objects), limit)
 			remaining -= visible
 			for _, table := range objects[:visible] {
+				key := "table:" + table.ID()
+				reveal := filter != "" && !scoped
+				open := a.explorerBranchOpen(key, !a.treeClosed[key], reveal)
 				row := ui.Row(c.Key(table.ID())).FillWidth().MinWidth(0).Height(28).Padding(0, 6, 0, min(float32(68+tableShift*18), max(float32(8), a.explorerWidth-100))).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Inspect table " + table.Label()).Tooltip(table.Label())
 				if a.selectedTree == "table:"+table.ID() || a.selectedTree == "" && a.activeTable == table.ID() {
 					row.Background(k.selected)
@@ -458,11 +470,16 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 				}
 				toggled, menuClicked := false, false
 				row.Children(func() {
-					if treeChevron(c, k, !a.treeClosed["table:"+table.ID()], "Toggle table "+table.Label()).Disabled(a.busy).Clicked() {
+					if treeChevron(c, k, open, "Toggle table "+table.Label()).Disabled(a.busy).Clicked() {
 						a.activateConnection()
 						toggled = true
-						a.treeClosed["table:"+table.ID()] = !a.treeClosed["table:"+table.ID()]
-						if !a.treeClosed["table:"+table.ID()] {
+						open = !open
+						if reveal {
+							a.setSearchBranchOpen(key, open)
+						} else {
+							a.treeClosed[key] = !open
+						}
+						if open {
 							a.loadTableMetadata(table)
 						}
 					}
@@ -479,7 +496,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 						a.inspectTable(table)
 					}
 				}
-				if !a.treeClosed["table:"+table.ID()] || a.filter != "" && !scoped {
+				if open {
 					a.tableDetailsTree(c, k, table)
 				}
 			}

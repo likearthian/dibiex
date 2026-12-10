@@ -17,7 +17,7 @@ func TestResultRowInspectorPreservesLongJSON(t *testing.T) {
 	if len(field.Children) != 1 || field.Children[0].Value != `"`+value+`"` {
 		t.Fatal("Inspector did not decode the entire long JSON value")
 	}
-	a.openResultCell("payload", raw)
+	a.openResultCell("payload", raw, "", nil)
 	if a.resultCell.raw != raw {
 		t.Fatal("raw viewer did not retain the entire loaded value")
 	}

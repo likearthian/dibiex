@@ -12,6 +12,7 @@ import (
 // Sharing only workspace coordination keeps worker callbacks tied to their owner
 // even when another connection is selected.
 type connectionWorkspace struct {
+	updates                 updateState
 	tabScroll               ui.ScrollState
 	tabScrollTarget         float32
 	tabOverflow             bool

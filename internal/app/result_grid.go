@@ -126,11 +126,18 @@ func (a *App) resetResultSelection(v *resultView) {
 	a.selected = -1
 }
 
+func resultColumnKind(result database.Result, index int) string {
+	if index >= len(result.ColumnTypes) {
+		return ""
+	}
+	return strings.TrimSpace(result.ColumnTypes[index])
+}
+
 func resultColumnIcon(result database.Result, index int) string {
+	typ := resultColumnKind(result, index)
 	if index >= len(result.ColumnTypes) {
 		return "type-unknown"
 	}
-	typ := strings.TrimSpace(result.ColumnTypes[index])
 	if strings.EqualFold(typ, "UNSIGNED BIG INT") {
 		return "type-number"
 	}
@@ -143,6 +150,16 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 	if tab != nil {
 		snapshot = tab.execution.activeResult
 	}
+	if snapshot != nil && tab.execution.running && tab.execution.pendingResult == snapshot {
+		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Spinner(c).Size(26, 26).TextColor(k.accent)
+			ui.Text(c, "Running query…").FontSize(14).TextColor(k.text)
+			if ui.Button(c, "Stop query").Clicked() {
+				a.stopQuery()
+			}
+		})
+		return
+	}
 	var fallback resultView
 	v := &fallback
 	if snapshot != nil {
@@ -153,6 +170,8 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 	flattened := projection != nil
 	if projection != nil {
 		result.Columns, result.ColumnTypes, result.Rows = projection.Columns, projection.ColumnTypes, projection.Rows
+		result.Nulls = projection.Nulls
+		result.RecordFields = projection.RecordFields
 	}
 	if v.order != nil && (v.orderFilter != v.filter || v.orderScope != v.scope || v.orderSort != v.sort) {
 		a.page = 0
@@ -336,7 +355,7 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			if col > 0 && col <= len(visible) {
 				column := visible[col-1]
 				if m.Item("View nested value…").Chosen() {
-					a.openResultCell(result.Columns[column], result.Rows[index][column])
+					a.openResultCell(result.Columns[column], result.Rows[index][column], resultColumnKind(result, column), result.RecordFields[column])
 				}
 				if m.Item("Copy cell").Chosen() {
 					mygo.Clipboard.WriteText(result.Rows[index][column])
@@ -379,6 +398,10 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 					value = numberFormat.format(value)
 				}
 			}
+			isNull := col > 0 && result.IsNull(index, visible[col-1])
+			if isNull {
+				color = k.muted
+			}
 			if selection.CellText != ui.Transparent && a.grid.CellSelected(row, col) {
 				color = selection.CellText
 			}
@@ -390,6 +413,10 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 				p.Fill(ui.Rect{X: r.X + r.W + padX - 1, Y: r.Y - padY, W: 1, H: r.H + 2*padY}, k.border, 0)
 				p.Fill(ui.Rect{X: r.X - padX, Y: r.Y + r.H + padY - 1, W: r.W + 2*padX, H: 1}, k.border, 0)
 			}).Children(func() {
+				if isNull {
+					ui.Text(c, "⟨NULL⟩").SingleLine().Tooltip("SQL NULL").Font(font).FontSize(size).TextColor(color).Italic()
+					return
+				}
 				ui.Text(c, display).SingleLine().Tooltip(display).Font(font).FontSize(size).TextColor(color)
 			})
 			if col > 0 && cell.RowDoubleClicked() {
@@ -397,7 +424,7 @@ func (a *App) resultGrid(c *ui.Context, k palette) {
 			}
 		}).Grow(1).MinHeight(0)
 		if viewerRow >= 0 && a.resultCell == nil {
-			a.openResultCell(result.Columns[viewerCol], result.Rows[viewerRow][viewerCol])
+			a.openResultCell(result.Columns[viewerCol], result.Rows[viewerRow][viewerCol], resultColumnKind(result, viewerCol), result.RecordFields[viewerCol])
 		}
 		if grid.Focused() && a.selected >= 0 && v.selection.Len() > 0 &&
 			(a.selected != previousSelection || grid.Changed() || grid.Clicked()) {

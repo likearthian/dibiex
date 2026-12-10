@@ -51,9 +51,16 @@ func TestAdobeIdentityMapTree(t *testing.T) {
 func TestNestedResultCellMenuAndRawFallback(t *testing.T) {
 	a := &App{explorerWidth: 260, editorPercent: 55, hideSearch: true}
 	a.addQuery("SELECT payload")
-	raw := `{"items":[{"id":123456789012345678901}],"empty":{}}`
+	raw := `[[[123456789012345678901]],[],null]`
 	tab := a.currentEditor()
-	result := database.Result{Columns: []string{"payload"}, Rows: [][]string{{raw}}}
+	result := database.Result{
+		Columns: []string{"payload"}, ColumnTypes: []string{"RECORD"}, Rows: [][]string{{raw}},
+		RecordFields: map[int][]database.ResultField{0: {
+			{Name: "items", Type: "RECORD[]", Fields: []database.ResultField{{Name: "id", Type: "NUMERIC"}}},
+			{Name: "empty", Type: "RECORD[]", Fields: []database.ResultField{{Name: "id", Type: "NUMERIC"}}},
+			{Name: "missing", Type: "RECORD", Fields: []database.ResultField{{Name: "id", Type: "NUMERIC"}}},
+		}},
+	}
 	a.finishTabQuery(tab, result, nil, "SELECT payload", false, 1, 0, nil)
 	v := ui.NewTester(a.view, 1180, 780)
 	cell, ok := v.Find(raw)
@@ -97,7 +104,7 @@ func TestNestedResultCellMenuAndRawFallback(t *testing.T) {
 	if a.resultCell != nil {
 		t.Fatal("closing the viewer retained the cell")
 	}
-	a.openResultCell("payload", `{"truncated":…`)
+	a.openResultCell("payload", `{"truncated":…`, "", nil)
 	v.Frame()
 	if !a.resultCell.showJSON || a.resultCell.nodes != nil || a.resultCell.code.Buffer.String() != `{"truncated":…` ||
 		!v.HasText("Tree view is unavailable for this value.") {
@@ -108,7 +115,7 @@ func TestNestedResultCellMenuAndRawFallback(t *testing.T) {
 func TestWideJSONResultCell(t *testing.T) {
 	raw := `{"items":[` + strings.Repeat(`{"active":true,"rank":1},`, 375) + `{}]}`
 	a := &App{}
-	a.openResultCell("payload", raw)
+	a.openResultCell("payload", raw, "", nil)
 	view := a.resultCell
 	if len(view.nodes) != 1 || len(view.nodes[0].Children[0].Children) != 376 {
 		t.Fatal("wide JSON did not load the complete tree")
@@ -117,7 +124,7 @@ func TestWideJSONResultCell(t *testing.T) {
 		t.Fatal("wide JSON did not preserve the raw value and produce formatted JSON")
 	}
 	oversized := `[` + strings.Repeat(`0,`, 4095) + `0]`
-	a.openResultCell("payload", oversized)
+	a.openResultCell("payload", oversized, "", nil)
 	if view := a.resultCell; len(view.nodes) != 0 || view.code.Buffer.String() != oversized {
 		t.Fatal("JSON above the node limit must still fall back to raw text")
 	}

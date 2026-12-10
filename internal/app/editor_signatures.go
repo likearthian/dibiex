@@ -8,6 +8,34 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type sqlDialect string
+
+const (
+	sqlDialectSQLite     sqlDialect = "SQLite"
+	sqlDialectPostgreSQL sqlDialect = "PostgreSQL"
+	sqlDialectMySQL      sqlDialect = "MySQL"
+	sqlDialectBigQuery   sqlDialect = "BigQuery"
+	sqlDialectSparkSQL   sqlDialect = "Spark SQL"
+)
+
+func sqlDialectFor(engine database.Engine, adobe bool) sqlDialect {
+	if engine == database.PostgreSQL && adobe {
+		return sqlDialectSparkSQL
+	}
+	switch engine {
+	case database.SQLite:
+		return sqlDialectSQLite
+	case database.PostgreSQL:
+		return sqlDialectPostgreSQL
+	case database.MySQL:
+		return sqlDialectMySQL
+	case database.BigQuery:
+		return sqlDialectBigQuery
+	default:
+		return sqlDialect(engine)
+	}
+}
+
 type sqlFunctionSignature struct {
 	name        string
 	params      []string
@@ -35,9 +63,10 @@ func (s sqlFunctionSignature) label() string {
 // https://dev.mysql.com/doc/refman/8.4/en/string-functions.html
 // https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html
 // https://dev.mysql.com/doc/refman/8.4/en/json-functions.html
-var sqlFunctionCatalog = func() map[database.Engine]map[string]sqlFunctionSignature {
-	catalog := map[database.Engine]map[string]sqlFunctionSignature{}
-	for _, engine := range []database.Engine{database.SQLite, database.PostgreSQL, database.MySQL, database.BigQuery} {
+// https://spark.apache.org/docs/latest/api/sql/index.html
+var sqlFunctionCatalog = func() map[sqlDialect]map[string]sqlFunctionSignature {
+	catalog := map[sqlDialect]map[string]sqlFunctionSignature{}
+	for _, dialect := range []sqlDialect{sqlDialectSQLite, sqlDialectPostgreSQL, sqlDialectMySQL, sqlDialectBigQuery, sqlDialectSparkSQL} {
 		functions := map[string]sqlFunctionSignature{}
 		add := func(name, params, description string) {
 			var list []string
@@ -63,19 +92,19 @@ var sqlFunctionCatalog = func() map[database.Engine]map[string]sqlFunctionSignat
 		cast := functions["CAST"]
 		cast.separator = " AS "
 		functions["CAST"] = cast
-		if engine == database.SQLite {
+		if dialect == sqlDialectSQLite {
 			add("IFNULL", "value|fallback", "Returns the fallback when value is NULL.")
 			add("GROUP_CONCAT", "expression|[separator]", "Concatenates non-NULL values; the default separator is a comma.")
 			add("TOTAL", "expression", "Adds non-NULL values, returning 0.0 for no input.")
 			add("JSON_EXTRACT", "json|path|...", "Extracts values at JSON paths.")
 		}
-		if engine == database.PostgreSQL {
+		if dialect == sqlDialectPostgreSQL {
 			add("STRING_AGG", "value|delimiter", "Concatenates non-NULL input values with a delimiter.")
 			add("ARRAY_AGG", "expression", "Collects input values into an array.")
 			add("JSONB_AGG", "expression", "Collects input values into a JSONB array.")
 			add("JSONB_BUILD_OBJECT", "key|value|...", "Builds a JSONB object from alternating keys and values.")
 		}
-		if engine == database.MySQL {
+		if dialect == sqlDialectMySQL {
 			add("IFNULL", "value|fallback", "Returns the fallback when value is NULL.")
 			add("IF", "condition|true_result|else_result", "Chooses a result based on a condition.")
 			add("CONCAT", "value|...", "Concatenates values; a NULL argument makes the result NULL.")
@@ -89,7 +118,7 @@ var sqlFunctionCatalog = func() map[database.Engine]map[string]sqlFunctionSignat
 			add("JSON_UNQUOTE", "json_value", "Unquotes a JSON string value.")
 			add("REGEXP_LIKE", "value|regexp|[match_type]", "Tests whether a regular expression matches the value.")
 		}
-		if engine == database.BigQuery {
+		if dialect == sqlDialectBigQuery {
 			add("IF", "condition|true_result|else_result", "Chooses a result based on a condition.")
 			add("IFNULL", "value|fallback", "Returns the fallback when value is NULL.")
 			add("COUNTIF", "condition", "Counts TRUE conditions.")
@@ -101,13 +130,16 @@ var sqlFunctionCatalog = func() map[database.Engine]map[string]sqlFunctionSignat
 			safe.separator = " AS "
 			functions["SAFE_CAST"] = safe
 		}
+		if dialect == sqlDialectSparkSQL {
+			addSparkSQLSignatures(add, functions)
+		}
 		for name, signature := range functions {
 			if len(signature.params) > 0 && signature.params[len(signature.params)-1] == "..." {
 				signature.variadic = true
 				functions[name] = signature
 			}
 		}
-		catalog[engine] = functions
+		catalog[dialect] = functions
 	}
 	return catalog
 }()
@@ -118,10 +150,12 @@ type sqlSignatureHelp struct {
 	parameter int
 }
 
-func functionArgumentHelp(sql string, offset int, engine database.Engine) *sqlSignatureHelp {
+func functionArgumentHelp(sql string, offset int, engine database.Engine, adobe ...bool) *sqlSignatureHelp {
 	if len(sql) > completionSQLLimit || offset < 0 || offset > len(sql) {
 		return nil
 	}
+	isAdobe := len(adobe) > 0 && adobe[0]
+	dialect := sqlDialectFor(engine, isAdobe)
 	lo, _ := statementRange(sql, offset, engine)
 	tokens, _ := completionTokens(sql[lo:offset], engine)
 	if len(tokens) > 32768 {
@@ -150,7 +184,7 @@ func functionArgumentHelp(sql string, offset int, engine database.Engine) *sqlSi
 				continue
 			}
 			current := &stack[len(stack)-1]
-			if t.text == "," || t.keyword("AS") && (current.name == "CAST" || current.name == "SAFE_CAST") {
+			if t.text == "," || t.keyword("AS") && (current.name == "CAST" || current.name == "SAFE_CAST" || current.name == "TRY_CAST") {
 				current.argument++
 			}
 		}
@@ -159,7 +193,7 @@ func functionArgumentHelp(sql string, offset int, engine database.Engine) *sqlSi
 		if stack[i].name == "" {
 			continue
 		}
-		signature, ok := sqlFunctionCatalog[engine][stack[i].name]
+		signature, ok := sqlFunctionCatalog[dialect][stack[i].name]
 		if !ok {
 			return nil
 		}
@@ -176,16 +210,17 @@ func functionArgumentHelp(sql string, offset int, engine database.Engine) *sqlSi
 	return nil
 }
 
-func (t *queryTab) functionHelp(engine database.Engine) *sqlSignatureHelp {
+func (t *queryTab) functionHelp(engine database.Engine, adobe bool) *sqlSignatureHelp {
 	sel := t.state.Selection()
 	if sel.Anchor != sel.Head || t.signatureDismissed {
 		return nil
 	}
+	dialect := sqlDialectFor(engine, adobe)
 	version := t.state.Buffer.Version()
-	if !t.signatureCached || version != t.signatureVersion || sel.Head != t.signatureOffset || engine != t.signatureEngine {
+	if !t.signatureCached || version != t.signatureVersion || sel.Head != t.signatureOffset || dialect != t.signatureDialect {
 		t.signatureCached = true
-		t.signatureVersion, t.signatureOffset, t.signatureEngine = version, sel.Head, engine
-		t.signatureHelp = functionArgumentHelp(t.state.Buffer.String(), sel.Head, engine)
+		t.signatureVersion, t.signatureOffset, t.signatureDialect = version, sel.Head, dialect
+		t.signatureHelp = functionArgumentHelp(t.state.Buffer.String(), sel.Head, engine, adobe)
 	}
 	return t.signatureHelp
 }

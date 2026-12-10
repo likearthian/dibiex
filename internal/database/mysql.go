@@ -77,11 +77,15 @@ func (c *Client) mysqlCatalogNames(ctx context.Context) ([]string, error) {
 type mysqlIndex struct {
 	name, kind string
 	unique     bool
+	incomplete bool
 	columns    []string
 	properties []Property
 }
 
-func mysqlIndexSQL(index mysqlIndex) string {
+func mysqlIndexSQL(table Table, index mysqlIndex) string {
+	if index.incomplete || len(index.columns) == 0 {
+		return ""
+	}
 	quoted := make([]string, len(index.columns))
 	for i, column := range index.columns {
 		quoted[i] = QuoteIdentifierFor(MySQL, column)
@@ -91,9 +95,9 @@ func mysqlIndexSQL(index mysqlIndex) string {
 	case index.name == "PRIMARY":
 		return "PRIMARY KEY (" + columns + ")"
 	case index.unique:
-		return "CREATE UNIQUE INDEX " + QuoteIdentifierFor(MySQL, index.name) + " (" + columns + ")"
+		return "CREATE UNIQUE INDEX " + QuoteIdentifierFor(MySQL, index.name) + " ON " + table.Reference(MySQL) + " (" + columns + ")"
 	default:
-		return "CREATE INDEX " + QuoteIdentifierFor(MySQL, index.name) + " (" + columns + ")"
+		return "CREATE INDEX " + QuoteIdentifierFor(MySQL, index.name) + " ON " + table.Reference(MySQL) + " (" + columns + ")"
 	}
 }
 
@@ -267,7 +271,7 @@ func (c *Client) mysqlMetadata(ctx context.Context, t Table) (TableMetadata, err
 		out.Columns[i].Ordinal = i + 1
 	}
 
-	indexes, err := c.catalogQuery(ctx, `SELECT index_name, non_unique, index_type, column_name, seq_in_index
+	indexes, err := c.catalogQuery(ctx, `SELECT index_name, non_unique, index_type, COALESCE(column_name, ''), seq_in_index, COALESCE(sub_part, 0), COALESCE(collation, '')
  FROM information_schema.statistics WHERE `+where+` ORDER BY index_name, seq_in_index`)
 	if err != nil {
 		return out, err
@@ -293,11 +297,14 @@ func (c *Client) mysqlMetadata(ctx context.Context, t Table) (TableMetadata, err
 		if r[3] != "" {
 			index.columns = append(index.columns, r[3])
 		}
+		if r[2] != "BTREE" || r[3] == "" || r[5] != "0" || r[6] == "D" {
+			index.incomplete = true
+		}
 	}
 	for _, name := range order {
 		index := byIndex[name]
 		index.properties = append(index.properties, Property{Name: "Columns", Children: propertyNames(index.columns)})
-		out.Indexes = append(out.Indexes, Definition{Name: index.name, Kind: index.kind, SQL: mysqlIndexSQL(*index), Properties: index.properties})
+		out.Indexes = append(out.Indexes, Definition{Name: index.name, Kind: index.kind, SQL: mysqlIndexSQL(t, *index), Properties: index.properties})
 	}
 
 	checks := map[string]string{}

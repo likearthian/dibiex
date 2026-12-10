@@ -216,6 +216,9 @@ func (in *sqlInference) scope(tokens []completionToken, parent *inferredScope, c
 			j = close
 		} else if tokens[j].identifier {
 			source.path = []string{tokens[j].text}
+			if in.engine == database.BigQuery && tokens[j].quoted {
+				source.path = strings.Split(tokens[j].text, ".")
+			}
 			for j+2 < end && tokens[j+1].text == "." && tokens[j+2].identifier {
 				j += 2
 				source.path = append(source.path, tokens[j].text)
@@ -421,12 +424,16 @@ func (in *sqlInference) structFields(col database.Column) []database.Column {
 	if !in.adobe || col.SparkType == nil {
 		return col.Fields
 	}
-	if col.SparkType.Value != "struct" {
+	node := col.SparkType
+	if strings.EqualFold(node.Value, "array") && len(node.Children) == 1 {
+		node = &node.Children[0]
+	}
+	if !strings.EqualFold(node.Value, "struct") {
 		return nil
 	}
-	fields := make([]database.Column, 0, len(col.SparkType.Children))
-	for i := range col.SparkType.Children {
-		field := &col.SparkType.Children[i]
+	fields := make([]database.Column, 0, len(node.Children))
+	for i := range node.Children {
+		field := &node.Children[i]
 		fields = append(fields, database.Column{Name: field.Name, Type: field.Value, SparkType: field})
 	}
 	return fields
@@ -493,7 +500,7 @@ func (s *inferredScope) qualified(path []string) ([]database.Column, bool) {
 		if source := scope.ctes[s.inference.name(path[0])]; source != nil {
 			return s.inference.nestedColumns(source.columns(s.inference), path[1:]), true
 		}
-		if s.inference.adobe {
+		if s.inference.adobe || s.inference.engine == database.BigQuery {
 			if cols, found := scope.unqualifiedStruct(path); found {
 				return cols, true
 			}

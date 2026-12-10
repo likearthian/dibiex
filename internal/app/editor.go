@@ -55,7 +55,7 @@ type queryTab struct {
 	signatureCached    bool
 	signatureVersion   uint64
 	signatureOffset    int
-	signatureEngine    database.Engine
+	signatureDialect   sqlDialect
 	signatureHelp      *sqlSignatureHelp
 	signatureDismissed bool
 	cursorFetch        bool
@@ -70,6 +70,7 @@ type queryTab struct {
 	engine             database.Engine
 	paramValues        map[string]queryParamValue
 	tableView          *database.Table
+	openingTableQuery  bool
 }
 
 func (t *queryTab) sqlDraft() string {
@@ -163,7 +164,9 @@ func (a *App) sqlEditor(c *ui.Context) {
 		return
 	}
 	k := paletteOf(c)
-	t.state.Font.Size = a.ensureWorkspace().resultSettings.current.editorFontSize()
+	prefs := a.ensureWorkspace().resultSettings.current
+	t.state.Font.Family = typefaceOption(prefs.EditorFont)
+	t.state.Font.Size = prefs.editorFontSize()
 	t.state.Theme = editor.DefaultTheme(c.Theme())
 	t.state.Theme.Background = k.editor
 	t.state.Theme.ActiveLine = k.header.Alpha(.65)
@@ -219,6 +222,7 @@ func (a *App) sqlEditor(c *ui.Context) {
 		t.engine = engine
 	}
 	t.state.OnCompletion = func(r editor.CompletionRequest) { a.completeSQL(t, r) }
+	t.state.OnHover = func(r editor.HoverRequest) { a.hoverSQL(t, r) }
 	t.state.OnInput = func(ev ui.InputEvent) bool {
 		if engine == database.BigQuery && ev.Kind == ui.InputText && ev.Text == "`" {
 			sel := t.state.Selection()
@@ -245,7 +249,8 @@ func (a *App) sqlEditor(c *ui.Context) {
 	ui.Column(c.Key("sql-editor-area")).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
 		editor.View(c.Key(fmt.Sprintf("sql-editor-%p-%d", a, t.id)), &t.state).Grow(1).MinHeight(0).MinWidth(0)
 		if t.state.Focused() {
-			if help := t.functionHelp(engine); help != nil {
+			adobe := a.client != nil && a.client.Settings().IsAdobeQueryService()
+			if help := t.functionHelp(engine, adobe); help != nil {
 				functionHelpView(c, k, help)
 			}
 		}

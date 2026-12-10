@@ -96,11 +96,12 @@ func TestMySQLLiteralEscaping(t *testing.T) {
 
 func TestMySQLIndexAndConstraintSQL(t *testing.T) {
 	index := mysqlIndex{name: "email", unique: true, columns: []string{"email", "tenant"}}
-	if got, want := mysqlIndexSQL(index), "CREATE UNIQUE INDEX `email` (`email`, `tenant`)"; got != want {
+	table := Table{Schema: "app", Name: "users"}
+	if got, want := mysqlIndexSQL(table, index), "CREATE UNIQUE INDEX `email` ON `app`.`users` (`email`, `tenant`)"; got != want {
 		t.Fatalf("index SQL = %q, want %q", got, want)
 	}
 	primary := mysqlIndex{name: "PRIMARY", unique: true, columns: []string{"id"}}
-	if got, want := mysqlIndexSQL(primary), "PRIMARY KEY (`id`)"; got != want {
+	if got, want := mysqlIndexSQL(table, primary), "PRIMARY KEY (`id`)"; got != want {
 		t.Fatalf("primary SQL = %q, want %q", got, want)
 	}
 	foreign := mysqlConstraint{name: "fk_customer", kind: "FOREIGN KEY", columns: []string{"customer_id"}, references: []string{"id"}, referenceSchema: "shop", referenceTable: "customers"}

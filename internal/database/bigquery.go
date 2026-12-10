@@ -83,7 +83,7 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 	}
 	rows.PageInfo().MaxSize = MaxRows + 1
 	for _, field := range rows.Schema {
-		if field.Type == bigquery.RecordFieldType && !field.Repeated && cellBytes == MaxInteractiveCellBytes {
+		if field.Type == bigquery.RecordFieldType && cellBytes == MaxInteractiveCellBytes {
 			if out.RecordFields == nil {
 				out.RecordFields = make(map[int][]ResultField)
 			}
@@ -111,7 +111,9 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 			return out, nil
 		}
 		row := make([]string, len(values))
+		nulls := make([]bool, len(values))
 		for i, v := range values {
+			nulls[i] = v == nil
 			if cellBytes == MaxInteractiveCellBytes {
 				row[i] = formatCell(v)
 			} else {
@@ -131,6 +133,7 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 			return out, nil
 		}
 		out.Rows = append(out.Rows, row)
+		out.Nulls = append(out.Nulls, nulls)
 	}
 }
 
@@ -140,7 +143,8 @@ func bigQueryResultFields(schema bigquery.Schema) []ResultField {
 		field := ResultField{Name: source.Name, Type: string(source.Type)}
 		if source.Repeated {
 			field.Type += "[]"
-		} else if source.Type == bigquery.RecordFieldType {
+		}
+		if source.Type == bigquery.RecordFieldType {
 			field.Fields = bigQueryResultFields(source.Schema)
 		}
 		fields = append(fields, field)

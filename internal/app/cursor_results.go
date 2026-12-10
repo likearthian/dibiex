@@ -160,6 +160,9 @@ func (a *App) finishCursorFetch(tab *queryTab, target *queryResultTab, previous,
 		// A new backing slice preserves any retained snapshots of earlier rows.
 		combined := append(append([][]string(nil), previous.Rows...), batch.Rows...)
 		target.result.Rows = combined
+		target.result.Nulls = make([][]bool, len(combined))
+		copy(target.result.Nulls[:len(previous.Rows)], previous.Nulls)
+		copy(target.result.Nulls[len(previous.Rows):], batch.Nulls)
 		target.result.More, target.result.Truncated = batch.More, batch.Truncated
 		target.result.Elapsed += batch.Elapsed
 		if len(batch.Rows) > 0 {

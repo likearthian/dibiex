@@ -47,7 +47,11 @@ func TestAdobeStructCompletion(t *testing.T) {
 			{Name: "30_day_value", Value: "bigint"},
 		}},
 		{Name: "iohIdentities", Value: "map", Children: []database.Property{{Name: "Value", Value: "string"}}},
-		{Name: "offerRequest", Value: "array", Children: []database.Property{{Name: "Element", Value: "struct"}}},
+		{Name: "offerRequest", Value: "array", Children: []database.Property{{Name: "Element", Value: "struct", Children: []database.Property{
+			{Name: "offerId", Value: "string"},
+			{Name: "meta", Value: "struct", Children: []database.Property{{Name: "source", Value: "string"}}},
+		}}}},
+		{Name: "tags", Value: "array", Children: []database.Property{{Name: "Element", Value: "string"}}},
 	}}}
 	eventMeta := database.TableMetadata{Columns: []database.Column{tenant}}
 	for _, tc := range []struct {
@@ -64,7 +68,11 @@ func TestAdobeStructCompletion(t *testing.T) {
 		{sql: "SELECT e._ptindosattbk.buyIntent.`order`.| FROM ioh_buy_intent_event_dataset e", label: "price", insert: "price", detail: "decimal(10,2)"},
 		{sql: "WITH x AS (SELECT _ptindosattbk.buyIntent AS intent FROM ioh_buy_intent_event_dataset) SELECT x.intent.| FROM x", label: "offerType", insert: "offerType", detail: "string"},
 		{sql: "SELECT _ptindosattbk.iohIdentities.| FROM ioh_buy_intent_event_dataset"},
-		{sql: "SELECT _ptindosattbk.offerRequest.| FROM ioh_buy_intent_event_dataset"},
+		{sql: "SELECT _ptindosattbk.offerRequest.| FROM ioh_buy_intent_event_dataset", label: "offerId", insert: "offerId", detail: "string"},
+		{sql: "SELECT _ptindosattbk.offerRequest[0].| FROM ioh_buy_intent_event_dataset", label: "offerId", insert: "offerId", detail: "string"},
+		{sql: "SELECT _ptindosattbk.offerRequest.meta.| FROM ioh_buy_intent_event_dataset", label: "source", insert: "source", detail: "string"},
+		{sql: "SELECT e._ptindosattbk.offerRequest[0].meta.| FROM ioh_buy_intent_event_dataset e", label: "source", insert: "source", detail: "string"},
+		{sql: "SELECT _ptindosattbk.tags.| FROM ioh_buy_intent_event_dataset"},
 		{sql: "SELECT _ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", otherColumns: []database.Column{tenant}},
 		{sql: "SELECT _ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", wantMissing: other.Name},
 		{sql: "SELECT e._ptindosattbk.| FROM ioh_buy_intent_event_dataset e CROSS JOIN other_events o", label: "buyIntent", insert: "buyIntent", detail: "struct"},
@@ -164,16 +172,25 @@ func TestSQLCompletionIgnoresLiteralsAndComments(t *testing.T) {
 func TestSQLCompletionDialectsAndBounds(t *testing.T) {
 	for _, tc := range []struct {
 		engine       database.Engine
+		adobe        bool
 		word, absent string
 	}{
-		{database.SQLite, "PRAGMA", "ILIKE"},
-		{database.PostgreSQL, "ILIKE", "QUALIFY"},
-		{database.MySQL, "AUTO_INCREMENT", "QUALIFY"},
-		{database.BigQuery, "QUALIFY", "PRAGMA"},
+		{database.SQLite, false, "PRAGMA", "ILIKE"},
+		{database.PostgreSQL, false, "ILIKE", "QUALIFY"},
+		{database.PostgreSQL, false, "JSONB_AGG", "COLLECT_LIST"},
+		{database.PostgreSQL, true, "RLIKE", "JSONB_AGG"},
+		{database.PostgreSQL, true, "TRANSFORM", "GENERATE_SERIES"},
+		{database.PostgreSQL, true, "COLLECT_LIST", "JSONB_BUILD_OBJECT"},
+		{database.PostgreSQL, true, "FROM_UTC_TIMESTAMP", "JSONB_AGG"},
+		{database.PostgreSQL, true, "XXHASH64", "GENERATE_SERIES"},
+		{database.MySQL, false, "AUTO_INCREMENT", "QUALIFY"},
+		{database.BigQuery, false, "QUALIFY", "PRAGMA"},
 	} {
-		items, _ := completionsAt("|", tc.engine, nil, nil)
+		ctx := sqlCompletionContext("", 0, tc.engine)
+		ctx.adobe = tc.adobe
+		items, _ := sqlCompletions(ctx, tc.engine, nil, nil)
 		if findCompletion(items, tc.word) == nil || findCompletion(items, tc.absent) != nil {
-			t.Fatalf("wrong dialect %s: %v", tc.engine, items)
+			t.Fatalf("wrong dialect %s (adobe=%v): %v", tc.engine, tc.adobe, items)
 		}
 	}
 	schema := database.Schema{Name: "public", Loaded: true}
@@ -191,6 +208,24 @@ func TestSQLCompletionDialectsAndBounds(t *testing.T) {
 	c := sqlCompletionContext(strings.Repeat("x", completionSQLLimit+1), 1, database.SQLite)
 	if !c.blocked {
 		t.Fatal("large SQL should not block the UI with analysis")
+	}
+}
+
+func TestBigQueryWhereCompletionWithLargeCatalog(t *testing.T) {
+	schema := database.Schema{Project: "my-project", Name: "analytics", Loaded: true}
+	for i := range completionLimit {
+		schema.Tables = append(schema.Tables, database.Table{
+			Project: schema.Project, Schema: schema.Name, Name: fmt.Sprintf("where_%04d", i),
+		})
+	}
+	sql := "SELECT * FROM `my-project.analytics.events`\nw|"
+	items, _ := completionsAt(sql, database.BigQuery, []database.Schema{schema}, nil)
+	where := findCompletion(items, "WHERE")
+	if where == nil || where.Insert != "WHERE" || where.FilterText != "where" {
+		t.Fatalf("WHERE should remain available when typing into a full completion list, got %v", where)
+	}
+	if len(items) != completionLimit {
+		t.Fatalf("completion count = %d, want %d", len(items), completionLimit)
 	}
 }
 
@@ -213,6 +248,43 @@ func TestSQLCompletionMissingMetadataAndNestedFields(t *testing.T) {
 	}
 	if got := completionIdentifier("a\"b", database.SQLite); got != `"a""b"` {
 		t.Fatalf("unsafe identifier: %s", got)
+	}
+}
+
+func TestBigQueryRecordCompletionAndHover(t *testing.T) {
+	table := database.Table{Project: "my-project", Schema: "analytics", Name: "events"}
+	schemas := []database.Schema{{Project: table.Project, Name: table.Schema, Loaded: true, Tables: []database.Table{table}}}
+	address := database.Column{Name: "address", Type: "RECORD", Fields: []database.Column{
+		{Name: "city", Type: "STRING", Description: "City of residence"},
+	}}
+	metadata := map[string]database.TableMetadata{table.ID(): {Columns: []database.Column{
+		{Name: "payload", Type: "RECORD", Fields: []database.Column{address}},
+		{Name: "items", Type: "ARRAY<RECORD>", Fields: []database.Column{address}},
+	}}}
+	for _, query := range []string{
+		"SELECT * FROM `my-project.analytics.events` WHERE payload.address.c|",
+		"SELECT events.payload.address.c| FROM `my-project.analytics.events`",
+		"SELECT e.payload.address.c| FROM `my-project.analytics.events` AS e",
+		"SELECT items[SAFE_OFFSET(0)].address.c| FROM `my-project.analytics.events`",
+	} {
+		items, _ := completionsAt(query, database.BigQuery, schemas, metadata)
+		if city := findCompletion(items, "city"); city == nil || city.Insert != "`city`" || city.Detail != "STRING" {
+			t.Errorf("%s: missing typed city completion: %+v", query, items)
+		}
+		query = strings.Replace(query, "|", "ity", 1)
+		hover := sqlHoverAt(query, strings.Index(query, "city"), database.BigQuery, false, schemas, metadata)
+		if hover == nil || !strings.Contains(hover.text, "address.city: STRING") || hover.body != "City of residence" {
+			t.Errorf("%s: missing field hover: %+v", query, hover)
+		}
+	}
+	query := "SELECT payload.address FROM `my-project.analytics.events`"
+	hover := sqlHoverAt(query, strings.Index(query, "address"), database.BigQuery, false, schemas, metadata)
+	if hover == nil || !strings.Contains(hover.text, "payload.address: RECORD<city: STRING>") {
+		t.Errorf("missing record summary: %+v", hover)
+	}
+	items, _ := completionsAt("SELECT payload.address.c| FROM `my-project.analytics.events` a CROSS JOIN `my-project.analytics.events` b", database.BigQuery, schemas, metadata)
+	if findCompletion(items, "city") != nil {
+		t.Error("ambiguous record resolved without a table alias")
 	}
 }
 

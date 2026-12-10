@@ -46,6 +46,15 @@ func (a *App) prepareResultTab(tab *queryTab) bool {
 	e := &tab.execution
 	target := e.activeResult
 	if target == nil || target.pinned {
+		target = nil
+		for i := len(e.results) - 1; i >= 0; i-- {
+			if !e.results[i].pinned {
+				target = e.results[i]
+				break
+			}
+		}
+	}
+	if target == nil {
 		if len(e.results) >= maxResultTabs {
 			e.status, e.errorText, e.output = "Result limit reached", "Close a result tab before running another query (maximum 16 retained results per query tab).", true
 			a.loadQueryView(tab)

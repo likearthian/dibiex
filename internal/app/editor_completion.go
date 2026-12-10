@@ -18,20 +18,23 @@ const completionSQLLimit = 256 * 1024
 
 const sqlCompletionKeywords = "SELECT FROM WHERE JOIN LEFT RIGHT INNER OUTER FULL CROSS ON AS AND OR NOT NULL IS IN EXISTS BETWEEN LIKE DISTINCT ALL GROUP BY HAVING ORDER ASC DESC LIMIT OFFSET UNION INTERSECT EXCEPT WITH RECURSIVE INSERT INTO VALUES UPDATE SET DELETE RETURNING CREATE TABLE VIEW INDEX ALTER DROP CASE WHEN THEN ELSE END CAST OVER PARTITION ROWS RANGE CURRENT ROW PRECEDING FOLLOWING TRUE FALSE"
 
-func completionWords(engine database.Engine) (string, string) {
+func completionWords(dialect sqlDialect) (string, string) {
 	keywords := sqlCompletionKeywords
 	functions := "COUNT SUM AVG MIN MAX COALESCE NULLIF ABS ROUND LOWER UPPER LENGTH SUBSTR TRIM REPLACE CURRENT_DATE CURRENT_TIMESTAMP ROW_NUMBER RANK DENSE_RANK LAG LEAD"
-	switch engine {
-	case database.PostgreSQL:
+	switch dialect {
+	case sqlDialectPostgreSQL:
 		keywords += " ILIKE LATERAL MATERIALIZED CONFLICT DO NOTHING FILTER NULLS FIRST LAST FETCH"
 		functions += " NOW STRING_AGG ARRAY_AGG JSONB_AGG JSONB_BUILD_OBJECT GENERATE_SERIES DATE_TRUNC EXTRACT UNNEST"
-	case database.SQLite:
+	case sqlDialectSparkSQL:
+		keywords += " ILIKE RLIKE REGEXP LATERAL VIEW EXPLODE POSEXPLODE QUALIFY STRUCT ARRAY MAP DISTRIBUTE CLUSTER SORT TABLESAMPLE PIVOT UNPIVOT NULLS FIRST LAST SEMI ANTI"
+		functions = sparkSQLFunctions
+	case sqlDialectSQLite:
 		keywords += " PRAGMA WITHOUT ROWID AUTOINCREMENT GLOB STRICT ATTACH DETACH REINDEX"
 		functions += " IFNULL TOTAL GROUP_CONCAT STRFTIME DATETIME JULIANDAY JSON_EXTRACT"
-	case database.MySQL:
+	case sqlDialectMySQL:
 		keywords += " AUTO_INCREMENT ENGINE CHARSET COLLATE UNSIGNED ZEROFILL ENUM DESCRIBE SHOW CHANGE MODIFY RENAME TRUNCATE DUPLICATE IGNORE STRAIGHT_JOIN USE"
 		functions += " IFNULL IF CONCAT CONCAT_WS GROUP_CONCAT DATE_FORMAT STR_TO_DATE NOW CURDATE JSON_EXTRACT JSON_UNQUOTE REGEXP_LIKE"
-	case database.BigQuery:
+	case sqlDialectBigQuery:
 		keywords += " QUALIFY STRUCT ARRAY OPTIONS CLUSTER PIVOT UNPIVOT SYSTEM_TIME"
 		functions += " SAFE_CAST IF IFNULL COUNTIF ARRAY_AGG STRING_AGG UNNEST FORMAT_DATE DATE_TRUNC TIMESTAMP_TRUNC REGEXP_CONTAINS TO_JSON_STRING"
 	}
@@ -224,11 +227,31 @@ func sqlCompletionContext(sql string, offset int, engine database.Engine) comple
 	}
 	n := len(c.before)
 	if n > 0 && c.before[n-1].text == "." {
-		for i := n - 2; i >= 0 && c.before[i].identifier; i -= 2 {
+		for i := n - 2; i >= 0; {
+			for i >= 0 && c.before[i].text == "]" {
+				depth := 1
+				i--
+				for i >= 0 && depth > 0 {
+					if c.before[i].text == "]" {
+						depth++
+					} else if c.before[i].text == "[" {
+						depth--
+					}
+					i--
+				}
+				if depth != 0 {
+					i = -1
+					break
+				}
+			}
+			if i < 0 || !c.before[i].identifier {
+				break
+			}
 			c.qualifier = append([]string{c.before[i].text}, c.qualifier...)
 			if i == 0 || c.before[i-1].text != "." {
 				break
 			}
+			i -= 2
 		}
 	}
 	// The current clause determines whether a comma starts another relation.
@@ -316,6 +339,9 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 		}
 		seen[key] = true
 		item := editor.Completion{Label: label, Insert: insert, Detail: detail, Kind: kind}
+		if kind == editor.CompletionKeyword {
+			item.FilterText = strings.ToLower(label)
+		}
 		if c.openBacktick {
 			if !strings.HasPrefix(insert, "`") {
 				return
@@ -323,6 +349,15 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 			item.FilterText = "`" + label
 		}
 		items = append(items, item)
+	}
+	dialect := sqlDialectFor(engine, c.adobe)
+	keywords, functions := completionWords(dialect)
+	if len(c.qualifier) == 0 {
+		// MyGo filters this bounded list as the user continues typing.
+		// Reserve matching keywords before catalog entries can fill it.
+		for _, word := range strings.Fields(keywords) {
+			add(word, word, "keyword", editor.CompletionKeyword)
+		}
 	}
 	addField := func(col database.Column) {
 		insert := completionIdentifier(col.Name, engine)
@@ -408,19 +443,13 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 			}
 		}
 	}
-	if len(c.qualifier) == 0 {
-		keywords, functions := completionWords(engine)
-		for _, word := range strings.Fields(keywords) {
-			add(word, word, "keyword", editor.CompletionKeyword)
-		}
-		if !c.tables {
-			for _, word := range strings.Fields(functions) {
-				detail := "function"
-				if signature, ok := sqlFunctionCatalog[engine][word]; ok {
-					detail = signature.label()
-				}
-				add(word, word, detail, editor.CompletionFunction)
+	if len(c.qualifier) == 0 && !c.tables {
+		for _, word := range strings.Fields(functions) {
+			detail := "function"
+			if signature, ok := sqlFunctionCatalog[dialect][word]; ok {
+				detail = signature.label()
 			}
+			add(word, word, detail, editor.CompletionFunction)
 		}
 	}
 	sort.SliceStable(items, func(i, j int) bool {

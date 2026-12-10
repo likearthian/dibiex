@@ -36,16 +36,19 @@ func resultTextPreview(value string) string {
 	return strings.ToValidUTF8(value[:maxPreviewBytes], "") + "…"
 }
 
-func (a *App) openResultCell(column, raw string) {
+func (a *App) openResultCell(column, raw string, kind string, fields []database.ResultField) {
 	if current := a.resultCell; current != nil && current.window != nil {
 		current.window.Focus()
 		return
 	}
-	nodes := structuredCellNodes(a.client.Settings().IsAdobeQueryService(), column, raw)
+	nodes := structuredCellNodes(a.client.Settings().IsAdobeQueryService(), column, raw, kind, fields)
 	f := &resultCellView{
 		column: column, raw: raw, nodes: nodes, showJSON: nodes == nil,
 		expanded: map[string]bool{}, jsonText: formattedCellJSON(raw, nodes),
 		copyText: mygo.Clipboard.WriteText,
+	}
+	if fields != nil && len(nodes) == 1 {
+		f.jsonText = formattedPropertyJSON(nodes[0])
 	}
 	code, label := f.jsonText, "JSON value"
 	if code == "" {
@@ -160,15 +163,41 @@ func resultFieldCopyText(node database.Property) string {
 	}
 }
 
-func structuredCellNodes(adobe bool, column, raw string) []database.Property {
+func structuredCellNodes(adobe bool, column, raw, kind string, fields []database.ResultField) []database.Property {
 	var nodes []database.Property
 	if adobe && strings.EqualFold(column, "identityMap") {
 		nodes = adobeIdentityMapTree(raw)
 	}
 	if nodes == nil {
 		nodes = jsonCellTree(raw)
+		if len(nodes) == 1 && fields != nil {
+			nameResultRecord(&nodes[0], fields, strings.HasSuffix(kind, "[]"))
+		}
 	}
 	return nodes
+}
+
+func nameResultRecord(node *database.Property, fields []database.ResultField, repeated bool) {
+	if node.Value != "Array" {
+		return
+	}
+	if repeated {
+		for i := range node.Children {
+			nameResultRecord(&node.Children[i], fields, false)
+		}
+		return
+	}
+	if len(node.Children) != len(fields) {
+		return
+	}
+	node.Value = "Record"
+	for i, field := range fields {
+		child := &node.Children[i]
+		child.Name = field.Name
+		if field.Fields != nil {
+			nameResultRecord(child, field.Fields, strings.HasSuffix(field.Type, "[]"))
+		}
+	}
 }
 
 // Walk JSON tokens so keys stay in source order and numeric IDs never round through float64.

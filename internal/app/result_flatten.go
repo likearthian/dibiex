@@ -30,6 +30,7 @@ func (snapshot *queryResultTab) flattenedGridResult() *database.Result {
 
 type flattenedField struct {
 	name, kind string
+	schema     []database.ResultField
 	hasValue   bool
 }
 
@@ -41,7 +42,7 @@ type flattenedValue struct {
 var resultPathEscapes = strings.NewReplacer("\\", "\\\\", ".", "\\.")
 
 func flattenResult(ctx context.Context, result database.Result) database.Result {
-	var projection database.Result
+	projection := database.Result{RecordFields: make(map[int][]database.ResultField)}
 	expanded, extra := 0, 0
 	for column, name := range result.Columns {
 		if ctx.Err() != nil {
@@ -50,23 +51,28 @@ func flattenResult(ctx context.Context, result database.Result) database.Result 
 		available := min(maxFlattenedFields-expanded, maxFlattenedCells/max(1, len(result.Rows))-len(result.Columns)-extra+1)
 		fields, values := flattenResultColumn(ctx, result, column, resultPathEscapes.Replace(name), available)
 		if len(fields) == 0 {
-			projection.Columns = append(projection.Columns, name)
-			kind := ""
-			if column < len(result.ColumnTypes) {
-				kind = result.ColumnTypes[column]
+			if schema, ok := result.RecordFields[column]; ok {
+				projection.RecordFields[len(projection.Columns)] = schema
 			}
-			projection.ColumnTypes = append(projection.ColumnTypes, kind)
+			projection.Columns = append(projection.Columns, name)
+			projection.ColumnTypes = append(projection.ColumnTypes, resultColumnKind(result, column))
 			if projection.Rows != nil {
 				for row, original := range result.Rows {
 					projection.Rows[row] = append(projection.Rows[row], original[column])
+					projection.Nulls[row] = append(projection.Nulls[row], result.IsNull(row, column))
 				}
 			}
 			continue
 		}
 		if projection.Rows == nil {
 			projection.Rows = make([][]string, len(result.Rows))
+			projection.Nulls = make([][]bool, len(result.Rows))
 			for row, original := range result.Rows {
 				projection.Rows[row] = slices.Clone(original[:column])
+				projection.Nulls[row] = make([]bool, column)
+				for col := range column {
+					projection.Nulls[row][col] = result.IsNull(row, col)
+				}
 			}
 		}
 		offsets := make([]int, len(fields))
@@ -80,6 +86,9 @@ func flattenResult(ctx context.Context, result database.Result) database.Result 
 			}
 			offsets[i] = width
 			width++
+			if field.schema != nil {
+				projection.RecordFields[len(projection.Columns)] = field.schema
+			}
 			projection.Columns = append(projection.Columns, field.name)
 			projection.ColumnTypes = append(projection.ColumnTypes, field.kind)
 		}
@@ -89,9 +98,11 @@ func flattenResult(ctx context.Context, result database.Result) database.Result 
 			start := len(projection.Rows[row])
 			for range width {
 				projection.Rows[row] = append(projection.Rows[row], "NULL")
+				projection.Nulls[row] = append(projection.Nulls[row], true)
 			}
 			for _, cell := range values[row] {
 				projection.Rows[row][start+offsets[cell.column]] = cell.text
+				projection.Nulls[row][start+offsets[cell.column]] = false
 			}
 		}
 	}
@@ -102,14 +113,14 @@ func flattenResult(ctx context.Context, result database.Result) database.Result 
 }
 
 func flattenResultColumn(ctx context.Context, result database.Result, column int, name string, limit int) ([]flattenedField, map[int][]flattenedValue) {
-	if limit <= 0 {
+	if limit <= 0 || strings.HasSuffix(resultColumnKind(result, column), "[]") {
 		return nil, nil
 	}
 	schema, positional := result.RecordFields[column]
 	fields := []flattenedField{}
 	index := map[string]int{}
 	values := map[int][]flattenedValue{}
-	add := func(path, kind string) (int, bool) {
+	add := func(path string, field database.ResultField) (int, bool) {
 		if i, ok := index[path]; ok {
 			return i, true
 		}
@@ -118,11 +129,11 @@ func flattenResultColumn(ctx context.Context, result database.Result, column int
 		}
 		i := len(fields)
 		index[path] = i
-		fields = append(fields, flattenedField{name: path, kind: kind})
+		fields = append(fields, flattenedField{name: path, kind: field.Type, schema: field.Fields})
 		return i, true
 	}
-	if positional && !walkResultRecord(name, schema, nil, 0, func(path, kind string, _ *database.Property) bool {
-		_, ok := add(path, kind)
+	if positional && !walkResultRecord(name, schema, nil, 0, func(path string, field database.ResultField, _ *database.Property) bool {
+		_, ok := add(path, field)
 		return ok
 	}) {
 		return nil, nil
@@ -132,7 +143,7 @@ func flattenResultColumn(ctx context.Context, result database.Result, column int
 			return nil, nil
 		}
 		raw := strings.TrimSpace(cells[column])
-		if raw == "NULL" || raw == "null" {
+		if result.IsNull(row, column) || raw == "null" {
 			continue
 		}
 		if !positional && !strings.HasPrefix(raw, "{") {
@@ -142,8 +153,8 @@ func flattenResultColumn(ctx context.Context, result database.Result, column int
 		if len(nodes) != 1 {
 			return nil, nil
 		}
-		visit := func(path, kind string, value *database.Property) bool {
-			i, ok := add(path, kind)
+		visit := func(path string, field database.ResultField, value *database.Property) bool {
+			i, ok := add(path, field)
 			if ok && value != nil && value.Value != "null" {
 				fields[i].hasValue = true
 				text := value.Value
@@ -169,21 +180,21 @@ func flattenResultColumn(ctx context.Context, result database.Result, column int
 	return fields, values
 }
 
-func walkResultObject(prefix string, node database.Property, visit func(string, string, *database.Property) bool) bool {
+func walkResultObject(prefix string, node database.Property, visit func(string, database.ResultField, *database.Property) bool) bool {
 	for _, child := range node.Children {
 		path := prefix + "." + resultPathEscapes.Replace(child.Name)
 		if child.Value == "Object" && len(child.Children) > 0 {
 			if !walkResultObject(path, child, visit) {
 				return false
 			}
-		} else if !visit(path, "", &child) {
+		} else if !visit(path, database.ResultField{}, &child) {
 			return false
 		}
 	}
 	return true
 }
 
-func walkResultRecord(prefix string, fields []database.ResultField, node *database.Property, depth int, visit func(string, string, *database.Property) bool) bool {
+func walkResultRecord(prefix string, fields []database.ResultField, node *database.Property, depth int, visit func(string, database.ResultField, *database.Property) bool) bool {
 	if depth > 24 || (node != nil && (node.Value != "Array" || len(node.Children) != len(fields))) {
 		return false
 	}
@@ -193,11 +204,11 @@ func walkResultRecord(prefix string, fields []database.ResultField, node *databa
 		if node != nil && node.Children[i].Value != "null" {
 			value = &node.Children[i]
 		}
-		if len(field.Fields) > 0 {
+		if len(field.Fields) > 0 && !strings.HasSuffix(field.Type, "[]") {
 			if !walkResultRecord(path, field.Fields, value, depth+1, visit) {
 				return false
 			}
-		} else if !visit(path, field.Type, value) {
+		} else if !visit(path, field, value) {
 			return false
 		}
 	}

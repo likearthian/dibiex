@@ -36,9 +36,8 @@ func TestPinnedResultsPreserveDataAndPagination(t *testing.T) {
 		t.Fatal("pinned result lost its pagination or selection")
 	}
 	latest := tab.execution.results[1]
-	a.selectResultTab(tab, latest)
-	if !a.prepareResultTab(tab) {
-		t.Fatal("could not reuse unpinned result")
+	if !a.prepareResultTab(tab) || tab.execution.pendingResult != latest {
+		t.Fatal("execution from a pinned result did not target the existing unpinned tab")
 	}
 	a.finishTabQuery(tab, database.Result{Columns: []string{"value"}, Rows: [][]string{{"third"}}}, nil, "SELECT 3", false, 1, time.Millisecond, nil)
 	if len(tab.execution.results) != 2 || latest.result.Rows[0][0] != "third" || pinned.result.Rows[0][0] != "first" {

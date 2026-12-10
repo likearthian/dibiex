@@ -15,7 +15,9 @@ import (
 )
 
 type resultPreferences struct {
+	EditorFont       string `json:",omitempty"`
 	EditorFontSize   string `json:",omitempty"`
+	CellFontSize     string `json:",omitempty"`
 	Density          string
 	Font             string
 	HideGridLines    bool
@@ -25,15 +27,37 @@ type resultPreferences struct {
 	DecimalPlaces    string `json:",omitempty"`
 }
 
-const defaultEditorFontSize = "13"
+const (
+	defaultEditorFontSize = "13"
+	defaultTypeface       = "JetBrains Mono"
+	densityFontSize       = "Match row density"
+)
 
-var editorFontSizes = []string{"10", "11", "12", defaultEditorFontSize, "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24"}
+var (
+	typefaces     = []string{defaultTypeface, "Inter"}
+	fontSizes     = []string{"10", "11", "12", defaultEditorFontSize, "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24"}
+	cellFontSizes = append([]string{densityFontSize}, fontSizes...)
+)
+
+func typefaceOption(font string) string {
+	if slices.Contains(typefaces, font) {
+		return font
+	}
+	return defaultTypeface
+}
 
 func (p resultPreferences) editorFontSizeOption() string {
-	if slices.Contains(editorFontSizes, p.EditorFontSize) {
+	if slices.Contains(fontSizes, p.EditorFontSize) {
 		return p.EditorFontSize
 	}
 	return defaultEditorFontSize
+}
+
+func (p resultPreferences) cellFontSizeOption() string {
+	if slices.Contains(fontSizes, p.CellFontSize) {
+		return p.CellFontSize
+	}
+	return densityFontSize
 }
 
 func (p resultPreferences) editorFontSize() float32 {
@@ -50,15 +74,16 @@ type resultSettings struct {
 }
 
 func (p resultPreferences) appearance() (font string, size, height float32) {
-	font, size, height = "JetBrains Mono", 12, 22
-	if p.Font == "Inter" {
-		font = "Inter"
-	}
+	font, size, height = typefaceOption(p.Font), 12, 22
 	switch p.Density {
 	case "Compact":
 		size, height = 11, 18
 	case "Comfortable":
 		size, height = 14, 28
+	}
+	if explicitSize, err := strconv.Atoi(p.cellFontSizeOption()); err == nil {
+		height += float32(explicitSize) - size
+		size = float32(explicitSize)
 	}
 	return
 }
@@ -148,13 +173,13 @@ func (a *App) openResultSettings() {
 		if !initialized && !s.loading && !s.saving {
 			draft, initialized = s.current, true
 		}
+		draft.EditorFont = typefaceOption(draft.EditorFont)
 		draft.EditorFontSize = draft.editorFontSizeOption()
+		draft.Font = typefaceOption(draft.Font)
+		draft.CellFontSize = draft.cellFontSizeOption()
 		draft.normalizeNumberFormat()
 		if draft.Density == "" {
 			draft.Density = "Standard"
-		}
-		if draft.Font == "" {
-			draft.Font = "JetBrains Mono"
 		}
 		if s.loading {
 			ui.Text(c, "Loading settings…").Padding(20)
@@ -163,15 +188,19 @@ func (a *App) openResultSettings() {
 		ui.Scroll(c).Fill().Children(func() {
 			ui.Column(c).FillWidth().Padding(20).Gap(10).Children(func() {
 				ui.Text(c, "SQL editor").FontSize(20)
+				ui.Text(c, "Typeface").FontSize(12)
+				ui.Select(c.Key("editor-font"), &draft.EditorFont, typefaces).Label("SQL editor typeface").FillWidth()
 				ui.Text(c, "Font size").FontSize(12)
-				ui.Select(c.Key("editor-font-size"), &draft.EditorFontSize, editorFontSizes).Label("SQL editor font size").FillWidth()
+				ui.Select(c.Key("editor-font-size"), &draft.EditorFontSize, fontSizes).Label("SQL editor font size").FillWidth()
 				ui.Divider(c)
 				ui.Text(c, "Result table").FontSize(20)
 				ui.Text(c, "Appearance").FontSize(14)
 				ui.Text(c, "Row density").FontSize(12)
 				ui.Select(c.Key("density"), &draft.Density, []string{"Compact", "Standard", "Comfortable"}).Label("Row density").FillWidth()
-				ui.Text(c, "Cell font").FontSize(12)
-				ui.Select(c.Key("font"), &draft.Font, []string{"JetBrains Mono", "Inter"}).Label("Cell font").FillWidth()
+				ui.Text(c, "Cell typeface").FontSize(12)
+				ui.Select(c.Key("font"), &draft.Font, typefaces).Label("Result cell typeface").FillWidth()
+				ui.Text(c, "Cell font size").FontSize(12)
+				ui.Select(c.Key("cell-font-size"), &draft.CellFontSize, cellFontSizes).Label("Result cell font size").FillWidth()
 				ui.Checkbox(c, &draft.HideGridLines, "Hide grid lines")
 				ui.Divider(c)
 				ui.Text(c, "Data formatting").FontSize(14)

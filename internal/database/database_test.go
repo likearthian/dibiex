@@ -21,12 +21,15 @@ func demo(t *testing.T) *Client {
 func TestDemoQueryAndWrites(t *testing.T) {
 	c := demo(t)
 	ctx := context.Background()
-	result, err := c.Query(ctx, "SELECT name, NULL, x'1234' FROM projects ORDER BY id")
+	result, err := c.Query(ctx, "SELECT name, NULL, x'1234', 'NULL' FROM projects ORDER BY id")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(result.Rows) != 3 || result.Rows[0][0] != "DBCraft" || result.Rows[0][1] != "NULL" || result.Rows[0][2] != "<BLOB 2 bytes>" {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+	if !result.IsNull(0, 1) || result.IsNull(0, 3) || result.Rows[0][3] != "NULL" {
+		t.Fatal("query did not distinguish SQL NULL from the string NULL")
 	}
 	if _, err = c.Execute(ctx, "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('hello');"); err != nil {
 		t.Fatal(err)
@@ -53,6 +56,21 @@ func TestResultLimitsAndConnectionReuse(t *testing.T) {
 	result, err = c.Query(context.Background(), "SELECT length('still connected')")
 	if err != nil || len(result.Rows) != 1 {
 		t.Fatalf("connection not reusable: %v", err)
+	}
+}
+
+func TestFirstPrimaryKeyColumnUsesKeyOrder(t *testing.T) {
+	c := demo(t)
+	ctx := context.Background()
+	if _, err := c.Execute(ctx, `CREATE TABLE "order's rows" (row_id INT, tenant_id INT, PRIMARY KEY (tenant_id, row_id));
+CREATE VIEW rows_view AS SELECT * FROM "order's rows";`); err != nil {
+		t.Fatal(err)
+	}
+	for table, want := range map[string]string{"order's rows": "tenant_id", "rows_view": ""} {
+		got, err := c.FirstPrimaryKeyColumn(ctx, Table{Schema: "main", Name: table})
+		if err != nil || got != want {
+			t.Errorf("first key column for %q = %q, %v, want %q", table, got, err, want)
+		}
 	}
 }
 

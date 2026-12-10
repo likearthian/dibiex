@@ -25,7 +25,7 @@ type PostgreSQLCursor struct {
 	client       *Client
 	done         chan struct{}
 	closed       bool
-	pending      []string
+	pending      *cursorResultRow
 	timer        *time.Timer
 	idleDeadline time.Time
 }
@@ -197,6 +197,11 @@ func (p *PostgreSQLCursor) Fetch(ctx context.Context, remainingRows, remainingBy
 	return result, err
 }
 
+type cursorResultRow struct {
+	values []string
+	nulls  []bool
+}
+
 func (p *PostgreSQLCursor) fetch(ctx context.Context, conn *pgx.Conn, limit, byteBudget int) (Result, error) {
 	started := time.Now()
 	out := Result{}
@@ -228,13 +233,13 @@ func (p *PostgreSQLCursor) fetch(ctx context.Context, conn *pgx.Conn, limit, byt
 		out.ColumnTypes = append(out.ColumnTypes, kind)
 	}
 	bytes := 0
-	appendRow := func(row []string) bool {
+	appendRow := func(row *cursorResultRow) bool {
 		if len(out.Rows) == limit {
 			p.pending = row
 			out.More = true
 			return false
 		}
-		for _, cell := range row {
+		for _, cell := range row.values {
 			bytes += len(cell)
 		}
 		if bytes > byteBudget {
@@ -243,7 +248,8 @@ func (p *PostgreSQLCursor) fetch(ctx context.Context, conn *pgx.Conn, limit, byt
 			p.pending = nil
 			return false
 		}
-		out.Rows = append(out.Rows, row)
+		out.Rows = append(out.Rows, row.values)
+		out.Nulls = append(out.Nulls, row.nulls)
 		return true
 	}
 	if pending != nil && !appendRow(pending) {
@@ -254,12 +260,13 @@ func (p *PostgreSQLCursor) fetch(ctx context.Context, conn *pgx.Conn, limit, byt
 		if err != nil {
 			return out, err
 		}
-		row := make([]string, len(values))
+		row := &cursorResultRow{values: make([]string, len(values)), nulls: make([]bool, len(values))}
 		for i, value := range values {
-			if value != nil && (fields[i].DataTypeOID == pgtype.JSONOID || fields[i].DataTypeOID == pgtype.JSONBOID) {
+			row.nulls[i] = rows.RawValues()[i] == nil
+			if !row.nulls[i] && (fields[i].DataTypeOID == pgtype.JSONOID || fields[i].DataTypeOID == pgtype.JSONBOID) {
 				value = string(rows.RawValues()[i])
 			}
-			row[i] = formatCell(value)
+			row.values[i] = formatCell(value)
 		}
 		if !appendRow(row) {
 			break

@@ -13,34 +13,41 @@ func TestSQLFunctionArgumentHelp(t *testing.T) {
 		sql, name string
 		argument  int
 		engine    database.Engine
+		adobe     bool
 	}{
-		{`SELECT COALESCE(|`, "COALESCE", 0, database.SQLite},
-		{`SELECT COALESCE(NULL, |`, "COALESCE", 1, database.SQLite},
-		{`SELECT COALESCE(LOWER('x,y'), |`, "COALESCE", 1, database.PostgreSQL},
-		{`SELECT COALESCE(LOWER(|`, "LOWER", 0, database.PostgreSQL},
-		{`SELECT REPLACE('a,b', 'a', |`, "REPLACE", 2, database.SQLite},
-		{`SELECT REPLACE('a,b', 'a|`, "REPLACE", 1, database.SQLite},
-		{`SELECT CAST(id AS |`, "CAST", 1, database.PostgreSQL},
-		{`SELECT SAFE_CAST(id AS |`, "SAFE_CAST", 1, database.BigQuery},
-		{`SELECT COALESCE(ARRAY[1,2], |`, "COALESCE", 1, database.BigQuery},
-		{`SELECT COALESCE((1 + 2), |`, "COALESCE", 1, database.PostgreSQL},
-		{`SELECT REPLACE(/* comma, */ 'x', |`, "REPLACE", 1, database.PostgreSQL},
-		{`SELECT REPLACE($text$x,y$text$, |`, "REPLACE", 1, database.PostgreSQL},
-		{`SELECT STRING_AGG(value, |`, "STRING_AGG", 1, database.PostgreSQL},
-		{`SELECT STRING_AGG(value, |`, "STRING_AGG", 1, database.BigQuery},
-		{`SELECT REPLACE('x', 'y', 'z')|`, "", 0, database.SQLite},
-		{`SELECT UNKNOWN_FN(|`, "", 0, database.SQLite},
-		{`SELECT app.REPLACE(|`, "", 0, database.PostgreSQL},
-		{`SELECT SAFE_CAST(x AS |`, "", 0, database.SQLite},
-		{`SELECT GROUP_CONCAT(x, |`, "GROUP_CONCAT", 1, database.SQLite},
-		{`SELECT GROUP_CONCAT(x, |`, "GROUP_CONCAT", 1, database.MySQL},
-		{`SELECT IFNULL(CONCAT('a','b'), |`, "IFNULL", 1, database.MySQL},
-		{`SELECT DATE_FORMAT(NOW(), |`, "DATE_FORMAT", 1, database.MySQL},
-		{`SELECT COALESCE(NULL, NULL, NULL, |`, "COALESCE", 3, database.SQLite},
+		{`SELECT COALESCE(|`, "COALESCE", 0, database.SQLite, false},
+		{`SELECT COALESCE(NULL, |`, "COALESCE", 1, database.SQLite, false},
+		{`SELECT COALESCE(LOWER('x,y'), |`, "COALESCE", 1, database.PostgreSQL, false},
+		{`SELECT COALESCE(LOWER(|`, "LOWER", 0, database.PostgreSQL, false},
+		{`SELECT REPLACE('a,b', 'a', |`, "REPLACE", 2, database.SQLite, false},
+		{`SELECT REPLACE('a,b', 'a|`, "REPLACE", 1, database.SQLite, false},
+		{`SELECT CAST(id AS |`, "CAST", 1, database.PostgreSQL, false},
+		{`SELECT SAFE_CAST(id AS |`, "SAFE_CAST", 1, database.BigQuery, false},
+		{`SELECT COALESCE(ARRAY[1,2], |`, "COALESCE", 1, database.BigQuery, false},
+		{`SELECT COALESCE((1 + 2), |`, "COALESCE", 1, database.PostgreSQL, false},
+		{`SELECT REPLACE(/* comma, */ 'x', |`, "REPLACE", 1, database.PostgreSQL, false},
+		{`SELECT REPLACE($text$x,y$text$, |`, "REPLACE", 1, database.PostgreSQL, false},
+		{`SELECT STRING_AGG(value, |`, "STRING_AGG", 1, database.PostgreSQL, false},
+		{`SELECT STRING_AGG(value, |`, "STRING_AGG", 1, database.BigQuery, false},
+		{`SELECT REPLACE('x', 'y', 'z')|`, "", 0, database.SQLite, false},
+		{`SELECT UNKNOWN_FN(|`, "", 0, database.SQLite, false},
+		{`SELECT app.REPLACE(|`, "", 0, database.PostgreSQL, false},
+		{`SELECT SAFE_CAST(x AS |`, "", 0, database.SQLite, false},
+		{`SELECT GROUP_CONCAT(x, |`, "GROUP_CONCAT", 1, database.SQLite, false},
+		{`SELECT GROUP_CONCAT(x, |`, "GROUP_CONCAT", 1, database.MySQL, false},
+		{`SELECT IFNULL(CONCAT('a','b'), |`, "IFNULL", 1, database.MySQL, false},
+		{`SELECT DATE_FORMAT(NOW(), |`, "DATE_FORMAT", 1, database.MySQL, false},
+		{`SELECT COALESCE(NULL, NULL, NULL, |`, "COALESCE", 3, database.SQLite, false},
+		{`SELECT TRANSFORM(items, |`, "TRANSFORM", 1, database.PostgreSQL, true},
+		{`SELECT TRY_CAST(id AS |`, "TRY_CAST", 1, database.PostgreSQL, true},
+		{`SELECT ELEMENT_AT(arr, |`, "ELEMENT_AT", 1, database.PostgreSQL, true},
+		{`SELECT FROM_UTC_TIMESTAMP(ts, |`, "FROM_UTC_TIMESTAMP", 1, database.PostgreSQL, true},
+		{`SELECT JSONB_AGG(|`, "", 0, database.PostgreSQL, true},
+		{`SELECT TRANSFORM(items, |`, "", 0, database.PostgreSQL, false},
 	} {
 		t.Run(tc.sql+string(tc.engine), func(t *testing.T) {
 			offset := strings.IndexByte(tc.sql, '|')
-			help := functionArgumentHelp(strings.Replace(tc.sql, "|", "", 1), offset, tc.engine)
+			help := functionArgumentHelp(strings.Replace(tc.sql, "|", "", 1), offset, tc.engine, tc.adobe)
 			if tc.name == "" {
 				if help != nil {
 					t.Fatalf("unexpected signature: %+v", help)

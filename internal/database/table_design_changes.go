@@ -270,8 +270,15 @@ func (s PostgreSQLTableDesign) Changes(d PostgreSQLTable) (PostgreSQLTableChange
 		for _, c := range d.Constraints {
 			if c.ID != 0 {
 				original := constraints[c.ID]
-				for _, name := range strings.Split(original.Columns, ",") {
-					if strings.TrimSpace(name) == old.Name {
+				names, loaded := s.constraintColumns[c.ID]
+				if !loaded {
+					names = strings.Split(original.Columns, ",")
+					for i := range names {
+						names[i] = strings.TrimSpace(names[i])
+					}
+				}
+				for _, name := range names {
+					if name == old.Name {
 						return fail("remove constraint " + c.Name + " explicitly before removing column " + old.Name)
 					}
 				}

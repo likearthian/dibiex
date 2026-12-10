@@ -53,8 +53,9 @@ func (a *App) postgresTableItems(t database.Table) []tableMenuItem {
 		{"Truncate Cascade", false, true}, {"Truncate Cascade (Restart Identity)", true, true},
 	} {
 		truncate = append(truncate, tableMenuItem{label: option.name, icon: "trash", action: func() {
-			a.openTableAction(t, "Truncate")
-			a.tableAction.action.RestartIdentity, a.tableAction.action.Cascade = option.restart, option.cascade
+			if a.openTableAction(t, "Truncate") {
+				a.tableAction.action.RestartIdentity, a.tableAction.action.Cascade = option.restart, option.cascade
+			}
 		}})
 	}
 	for _, kind := range []string{"All Rows", "First 100 Rows", "Last 100 Rows", "Filtered Rows…"} {
@@ -68,7 +69,11 @@ func (a *App) postgresTableItems(t database.Table) []tableMenuItem {
 		action("Edit table…", "settings", "Properties"),
 		{},
 		action("Drop", "trash", "Drop"),
-		{label: "Drop (Cascade)", icon: "trash", action: func() { a.openTableAction(t, "Drop"); a.tableAction.action.Cascade = true }},
+		{label: "Drop (Cascade)", icon: "trash", action: func() {
+			if a.openTableAction(t, "Drop") {
+				a.tableAction.action.Cascade = true
+			}
+		}},
 		{label: "Refresh…", icon: "refresh", disabled: a.busy, action: func() { a.invalidateMetadata(); a.inspectTable(t, true) }},
 		{label: "Restore…", icon: "folder-open", disabled: true, action: func() { a.openTableAction(t, "Restore") }},
 		{label: "Backup…", icon: "save", disabled: true, action: func() { a.openTableAction(t, "Backup") }},

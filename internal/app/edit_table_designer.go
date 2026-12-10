@@ -63,7 +63,8 @@ func (f *tableDesigner) originalColumn(number int) *database.PostgreSQLColumnEdi
 }
 
 func (a *App) openTableEditDesigner(table database.Table) {
-	if !a.client.SupportsPostgreSQLTools() || !editablePostgreSQLTable(a.client.Engine(), table) {
+	if a.client == nil || a.tableDesigner != nil && a.tableDesigner.saving ||
+		!a.client.SupportsPostgreSQLTools() || !editablePostgreSQLTable(a.client.Engine(), table) {
 		return
 	}
 	a.activateConnection()

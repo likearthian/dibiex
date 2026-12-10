@@ -1,8 +1,13 @@
 {
   "name": "dibiex",
   "identifier": "dev.dbcraft.app",
-  "version": "0.2.7",
+  "version": "0.2.10",
   "icon": "assets/icons/datacraft-gorex-orange.png",
   "out": "build",
-  "macos": { "minimumSystemVersion": "13.0" }
+  "macos": { "minimumSystemVersion": "13.0" },
+  "updates": {
+    "publicKey": "ylI3O6UtssSyCEqmVqe56XUuIXKr+04+hWPjlhLzBro=",
+    "github": "likearthian/dibiex",
+    "tagPrefix": "desktop-v"
+  }
 }

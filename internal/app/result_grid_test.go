@@ -106,6 +106,68 @@ func TestSwitchFromConsoleResultsToTableView(t *testing.T) {
 	}
 }
 
+func TestResultDistinguishesSQLNullFromText(t *testing.T) {
+	a := &App{}
+	a.addQuery("SELECT NULL, 'NULL'")
+	tab := a.currentEditor()
+	result := database.Result{
+		Columns: []string{"missing", "text"},
+		Rows:    [][]string{{"NULL", "NULL"}},
+		Nulls:   [][]bool{{true, false}},
+	}
+	a.finishTabQuery(tab, result, nil, "SELECT NULL, 'NULL'", false, 1, 0, nil)
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.resultGrid(c, paletteOf(c))
+	}, 800, 400)
+	if !tester.HasText("⟨NULL⟩") || !tester.HasText("NULL") {
+		t.Fatal("grid did not distinguish SQL NULL from the string NULL")
+	}
+}
+
+func TestResultShowsLoadingWhileQueryRuns(t *testing.T) {
+	a := &App{}
+	a.addQuery("SELECT 1")
+	tab := a.currentEditor()
+	if !a.prepareResultTab(tab) {
+		t.Fatal("could not prepare result tab")
+	}
+	tab.execution.running = true
+	a.loadQueryView(tab)
+	tester := ui.NewTester(func(c *ui.Context) {
+		a.resultGrid(c, paletteOf(c))
+	}, 800, 400)
+	if !tester.HasText("Running query…") || tester.HasText("No result set") {
+		t.Fatal("pending result did not show its loading state")
+	}
+	tab.execution.running = false
+	tab.execution.pendingResult = nil
+	tester.Frame()
+	if tester.HasText("Running query…") || !tester.HasText("No result set") {
+		t.Fatal("idle result did not restore its empty state")
+	}
+	previous := database.Result{Columns: []string{"value"}, Rows: [][]string{{"previous row"}}}
+	a.finishTabQuery(tab, previous, nil, "SELECT 1", false, 1, 0, nil)
+	tester.Frame()
+	if !tester.HasText("previous row") {
+		t.Fatal("completed query did not show its result")
+	}
+	if !a.prepareResultTab(tab) {
+		t.Fatal("could not reuse result tab")
+	}
+	tab.execution.running = true
+	a.loadQueryView(tab)
+	tester.Frame()
+	if !tester.HasText("Running query…") || tester.HasText("previous row") {
+		t.Fatal("reused result did not hide its previous rows while the query was running")
+	}
+	next := database.Result{Columns: []string{"value"}, Rows: [][]string{{"new row"}}}
+	a.finishTabQuery(tab, next, nil, "SELECT 2", false, 1, 0, nil)
+	tester.Frame()
+	if !tester.HasText("new row") || tester.HasText("Running query…") {
+		t.Fatal("completed query did not replace the loading state with new rows")
+	}
+}
+
 func TestResultPanelControlsAndRetainedState(t *testing.T) {
 	ui.RegisterFont(monoFont, "JetBrains Mono")
 	a := &App{explorerWidth: 260, editorPercent: 55, connection: "Neon", hideSearch: true}

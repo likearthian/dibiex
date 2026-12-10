@@ -17,10 +17,9 @@ func (a *App) tableBranch(c *ui.Context, k palette, t database.Table, section, t
 		a.tableSectionsOpen = map[string]bool{}
 	}
 	key := sectionKey(t, section)
-	open := a.tableSectionsOpen[key]
-	if a.filter != "" && section == "columns" {
-		open = true
-	}
+	searchKey := "table-branch:" + key
+	reveal := a.filter != "" && section == "columns"
+	open := a.explorerBranchOpen(searchKey, a.tableSectionsOpen[key], reveal)
 	row := ui.Row(c.Key("table-branch:"+key)).FillWidth().MinWidth(0).Height(28).Padding(0, 6, 0, min(float32(86)+a.explorerOffset(), max(float32(8), a.explorerWidth-100))).Gap(5).AlignItems(ui.Center).Focusable().Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Select " + title + " for " + t.Label())
 	if a.selectedTree == "table-branch:"+key {
 		row.Background(k.border).Radius(4)
@@ -31,9 +30,14 @@ func (a *App) tableBranch(c *ui.Context, k palette, t database.Table, section, t
 	row.Children(func() {
 		if treeChevron(c, k, open, "Toggle "+title+" for "+t.Label()).Clicked() {
 			a.activateConnection()
-			a.tableSectionsOpen[key] = !open
+			open = !open
+			if reveal {
+				a.setSearchBranchOpen(searchKey, open)
+			} else {
+				a.tableSectionsOpen[key] = open
+			}
 			toggled = true
-			if !open && a.metadata[t.ID()].Sections[section].State == "unloaded" {
+			if open && a.metadata[t.ID()].Sections[section].State == "unloaded" {
 				a.loadTableSection(t, section, false)
 			}
 		}

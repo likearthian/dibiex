@@ -73,6 +73,7 @@ type App struct {
 	explorerSearch                               explorerSchemaSearch
 	hideExplorer, hideResults, output            bool
 	treeClosed                                   map[string]bool
+	searchDisclosure                             explorerSearchDisclosure
 	schemaErrors                                 map[string]string
 	schemaLoading                                map[string]*uint64
 	showConnection                               bool
@@ -147,8 +148,10 @@ func Run(version string) {
 			a.cancelConnections()
 			mygo.App.Quit()
 		})
+		a.startUpdateChecks()
 	})
 	mygo.App.OnQuit(func() {
+		a.stopUpdateChecks()
 		a.cancelConnections()
 		for _, session := range a.connectionSessions() {
 			if session.client != nil {

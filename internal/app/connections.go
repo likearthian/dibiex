@@ -499,10 +499,15 @@ func (a *App) connect(cfg database.Config) {
 				target.resumeReconnectedQuery(query)
 			}
 			inspectionCtx := target.connectionContext()
+			inspectionSchemas := make([]database.Schema, len(schemas))
+			for i, schema := range schemas {
+				inspectionSchemas[i] = schema
+				inspectionSchemas[i].Tables = append([]database.Table(nil), schema.Tables...)
+			}
 			go func() {
 				ctx, cancel := context.WithTimeout(inspectionCtx, 2*time.Minute)
 				defer cancel()
-				pipeline.Inspect(ctx, schemas)
+				pipeline.Inspect(ctx, inspectionSchemas)
 			}()
 			applied = true
 		})

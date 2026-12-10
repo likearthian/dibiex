@@ -118,9 +118,9 @@ func TestExtractParameters(t *testing.T) {
 		},
 		{
 			name:     "ignores postgres jsonb operators",
-			sql:      "SELECT * FROM t WHERE data ?| array['a'] AND id = ?;",
+			sql:      "SELECT * FROM t WHERE data ? 'a' AND data ? $1 AND data ?| array['a'] AND data ?& array['b'];",
 			engine:   database.PostgreSQL,
-			wantDefs: []string{"?1"},
+			wantDefs: []string{"$1"},
 			wantOccs: 1,
 		},
 	}
@@ -359,5 +359,11 @@ func TestQueryParametersToolbarAction(t *testing.T) {
 	a.openQueryParamsDialog()
 	if !a.showQueryParams {
 		t.Fatal("should open dialog for query with parameters")
+	}
+}
+func TestQuoteBigQueryString(t *testing.T) {
+	value := "it's\n" + `C:\data\`
+	if got, want := quoteSQLString(value, database.BigQuery), `'it\'s\u000aC:\\data\\'`; got != want {
+		t.Fatalf("quoted BigQuery string = %q, want %q", got, want)
 	}
 }

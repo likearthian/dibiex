@@ -16,6 +16,39 @@ type explorerSchemaSearch struct {
 	focus    bool
 }
 
+type explorerSearchDisclosure struct {
+	filter, schemaID string
+	open             map[string]bool
+	collapsed        bool
+}
+
+func (a *App) searchTreeDisclosure() *explorerSearchDisclosure {
+	state := &a.searchDisclosure
+	if state.filter != a.filter || state.schemaID != a.explorerSearch.schemaID {
+		*state = explorerSearchDisclosure{filter: a.filter, schemaID: a.explorerSearch.schemaID}
+	}
+	return state
+}
+
+func (a *App) explorerBranchOpen(key string, open, reveal bool) bool {
+	state := a.searchTreeDisclosure()
+	if !reveal {
+		return open
+	}
+	if override, ok := state.open[key]; ok {
+		return override
+	}
+	return !state.collapsed || key == "connection"
+}
+
+func (a *App) setSearchBranchOpen(key string, open bool) {
+	state := a.searchTreeDisclosure()
+	if state.open == nil {
+		state.open = make(map[string]bool)
+	}
+	state.open[key] = open
+}
+
 func (a *App) discoverExplorerSearch(c *ui.Context, k palette) {
 	if a.win == nil || strings.TrimSpace(a.filter) == "" || a.client == nil {
 		return

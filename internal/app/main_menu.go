@@ -39,6 +39,12 @@ func (a *App) mainMenu(c *ui.Context, k palette) {
 			item("folder-open", "Files", false, func() { a.toggleFilesPane(c) })
 			item("inspector", "Inspector", false, a.toggleInspectorPane)
 			ui.Divider(c)
+			item("info", "Check for Updates…", a.ensureWorkspace().updates.busy, func() {
+				a.win.Update(func() { a.checkForUpdates(true) })
+			})
+			if a.ensureWorkspace().updates.installed {
+				item("info", "Restart to Update…", false, func() { a.win.Update(a.confirmUpdateRestart) })
+			}
 			item("info", "About", a.win == nil, a.openAbout)
 		})
 	})

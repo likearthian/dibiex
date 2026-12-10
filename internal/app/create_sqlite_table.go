@@ -95,7 +95,7 @@ func (a *App) createSQLiteTableDialog(c *ui.Context, k palette) {
 					if ui.Button(c, "Reset").Label("Reset table designer").Disabled(f.saving).Clicked() {
 						a.openSQLiteTableDesigner()
 					}
-					if ui.PrimaryButton(c, "Save").Label("Save new table").Disabled(f.saving || validation != nil).Clicked() {
+					if ui.PrimaryButton(c, "Save").Label("Save new table").Disabled(f.saving || a.queryBusy() || validation != nil).Clicked() {
 						a.saveSQLiteTable(f)
 					}
 				})
@@ -213,7 +213,7 @@ func (a *App) sqliteDesignerConstraints(c *ui.Context, k palette, f *sqliteTable
 }
 
 func (a *App) saveSQLiteTable(f *sqliteTableDesigner) {
-	if f.saving || a.client == nil || a.win == nil {
+	if a.queryBusy() || f.saving || a.client == nil || a.win == nil {
 		return
 	}
 	definition := f.definition
@@ -240,10 +240,13 @@ func (a *App) saveSQLiteTable(f *sqliteTableDesigner) {
 			}
 		}
 		win.Update(func() {
-			if a.closed || a.client != client || a.sqliteDesigner != f {
+			if a.closed || a.client != client {
 				return
 			}
 			a.busy, a.cancel, f.saving = false, nil, false
+			if a.sqliteDesigner != f {
+				return
+			}
 			if err != nil {
 				f.errorText = err.Error()
 				return

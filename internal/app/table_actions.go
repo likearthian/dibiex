@@ -28,13 +28,13 @@ type tableActionForm struct {
 	metadata                                                                                   database.TableMetadata
 }
 
-func (a *App) openTableAction(t database.Table, kind string) {
-	if a.client == nil || !a.client.SupportsPostgreSQLTools() {
-		return
+func (a *App) openTableAction(t database.Table, kind string) bool {
+	if a.client == nil || !a.client.SupportsPostgreSQLTools() || a.tableAction != nil && a.tableAction.busy {
+		return false
 	}
 	if kind == "Properties" {
 		a.openTableEditDesigner(t)
-		return
+		return false
 	}
 	a.activateConnection()
 	f := &tableActionForm{table: t, kind: kind, direction: "Export", delimiter: ",", header: true, dataOnly: true, user: a.client.Settings().User, action: database.TableAction{Kind: kind, Type: "text", ReferenceSchema: t.Schema, Timing: "BEFORE", Event: "INSERT", Command: "VACUUM (ANALYZE)"}}
@@ -45,6 +45,7 @@ func (a *App) openTableAction(t database.Table, kind string) {
 	if kind == "Search Objects" || kind == "Properties" {
 		a.loadTableAction(f)
 	}
+	return true
 }
 
 func (a *App) loadTableAction(f *tableActionForm) {
@@ -361,8 +362,8 @@ func (a *App) executeTableAction(f *tableActionForm) {
 		var count int64
 		script := ""
 		var err error
-		if f.kind == "Backup" || f.kind == "Restore" || f.kind == "CREATE Script" {
-			if f.kind == "CREATE Script" {
+		if kind == "Backup" || kind == "Restore" || kind == "CREATE Script" {
+			if kind == "CREATE Script" {
 				file, e := os.CreateTemp("", "dbcraft-create-*.sql")
 				err = e
 				if e == nil {
@@ -372,9 +373,9 @@ func (a *App) executeTableAction(f *tableActionForm) {
 				}
 			}
 			if err == nil {
-				err = database.RunPostgreSQLTool(ctx, cfg, f.table, database.PGToolOptions{Restore: f.kind == "Restore", DataOnly: dataOnly, Clean: clean, Plain: f.kind == "CREATE Script", SchemaOnly: f.kind == "CREATE Script", Tool: tool, Path: path, Password: password})
+				err = database.RunPostgreSQLTool(ctx, cfg, table, database.PGToolOptions{Restore: kind == "Restore", DataOnly: dataOnly, Clean: clean, Plain: kind == "CREATE Script", SchemaOnly: kind == "CREATE Script", Tool: tool, Path: path, Password: password})
 			}
-			if err == nil && f.kind == "CREATE Script" {
+			if err == nil && kind == "CREATE Script" {
 				script, err = readSQLFile(path)
 			}
 		} else {
@@ -382,8 +383,8 @@ func (a *App) executeTableAction(f *tableActionForm) {
 			err = e
 			if err == nil {
 				defer session.Close()
-				if f.kind == "Import/Export Data" {
-					count, err = transferTableCSV(ctx, cancel, session, f.table, path, columns, delimiter, direction, header)
+				if kind == "Import/Export Data" {
+					count, err = transferTableCSV(ctx, cancel, session, table, path, columns, delimiter, direction, header)
 				} else if kind == "Edit column" {
 					err = session.AlterPostgreSQLColumn(ctx, table, columnEdit)
 				} else if kind == "Properties" {

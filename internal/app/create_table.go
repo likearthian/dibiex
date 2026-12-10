@@ -42,7 +42,7 @@ func (f *tableDesigner) addColumn() {
 }
 
 func (a *App) openTableDesigner(schema string) {
-	if a.busy || a.client == nil {
+	if a.busy || a.client == nil || a.tableDesigner != nil && a.tableDesigner.saving {
 		return
 	}
 	if a.client.Engine() == database.SQLite {
@@ -333,10 +333,13 @@ func (a *App) saveNewTable(f *tableDesigner) {
 			}
 		}
 		win.Update(func() {
-			if a.closed || a.client != client || a.tableDesigner != f {
+			if a.closed || a.client != client {
 				return
 			}
 			a.busy, a.cancel, f.saving = false, nil, false
+			if a.tableDesigner != f {
+				return
+			}
 			if err != nil {
 				f.errorText = err.Error()
 				return

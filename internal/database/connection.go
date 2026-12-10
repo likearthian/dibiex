@@ -80,7 +80,7 @@ func (t Table) Preview(engine Engine) string {
 func (t Table) Reference(engine Engine) string {
 	ref := QuoteIdentifierFor(engine, t.Name)
 	if engine == BigQuery {
-		ref = "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(t.Project+"."+t.Schema+"."+t.Name) + "`"
+		ref = QuoteIdentifierFor(engine, t.Project+"."+t.Schema+"."+t.Name)
 	} else if t.Schema != "" {
 		ref = QuoteIdentifierFor(engine, t.Schema) + "." + ref
 	}
@@ -89,6 +89,9 @@ func (t Table) Reference(engine Engine) string {
 
 // QuoteIdentifierFor quotes an identifier with the engine's native quoting.
 func QuoteIdentifierFor(engine Engine, name string) string {
+	if engine == BigQuery {
+		return "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(name) + "`"
+	}
 	if engine == MySQL {
 		return "`" + strings.ReplaceAll(name, "`", "``") + "`"
 	}

@@ -15,7 +15,9 @@ func (a *App) openColumnEditor(t database.Table, name string) {
 	if !a.client.SupportsPostgreSQLTools() || !editablePostgreSQLTable(a.client.Engine(), t) {
 		return
 	}
-	a.openTableAction(t, "Edit column")
+	if !a.openTableAction(t, "Edit column") {
+		return
+	}
 	a.tableAction.columnName = name
 	a.loadTableAction(a.tableAction)
 }

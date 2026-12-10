@@ -41,7 +41,7 @@ func (a *App) syncResultRow(snapshot *queryResultTab, index int) {
 			trimmed := strings.TrimSpace(raw)
 			if len(raw) <= budget && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
 				budget -= len(raw)
-				if nodes := structuredCellNodes(adobe, name, trimmed); len(nodes) > 0 {
+				if nodes := structuredCellNodes(adobe, name, trimmed, resultColumnKind(a.result, i), a.result.RecordFields[i]); len(nodes) > 0 {
 					field = nodes[0]
 					field.Name = name
 				}

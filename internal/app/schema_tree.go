@@ -104,7 +104,10 @@ func (a *App) columnTree(c *ui.Context, k palette, columns []database.Column, sc
 		key := path + "\x00" + col.Name
 		columnPath := strings.Split(strings.TrimPrefix(key, "\x00"), "\x00")
 		selectionKey := columnTreeKey(table, columnPath)
-		open := a.fieldOpen[scope+key] || a.filter != ""
+		fieldKey := scope + key
+		searchKey := "field:" + fieldKey
+		reveal := a.filter != "" && strings.HasPrefix(scope, "explorer:")
+		open := a.explorerBranchOpen(searchKey, a.fieldOpen[fieldKey], reveal)
 		available := float32(246)
 		if strings.HasPrefix(scope, "explorer:") {
 			available = a.explorerWidth
@@ -126,7 +129,12 @@ func (a *App) columnTree(c *ui.Context, k palette, columns []database.Column, sc
 				button := ui.ButtonBase(c.Key("field-chevron:"+scope+key)).Size(12, 18).Shrink(0).Center().Label("Toggle field " + strings.Join(columnPath, "."))
 				button.Children(func() { ui.Icon(c, controlIcon(icon)).Size(12, 12).TextColor(k.muted) })
 				if button.Clicked() {
-					a.fieldOpen[scope+key] = !open
+					open = !open
+					if reveal {
+						a.setSearchBranchOpen(searchKey, open)
+					} else {
+						a.fieldOpen[fieldKey] = open
+					}
 					toggled = true
 				}
 			} else {

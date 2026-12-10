@@ -17,6 +17,7 @@ func TestFlattenResult(t *testing.T) {
 			{"1", `{"address":{"city":"Jakarta"},"a.b":true,"tags":["home"],"id":123456789012345678901}`, `[["Alice"],[1,2]]`, `{"x":1}`},
 			{"2", `{"address":null,"order":12,"id":null}`, "NULL", "plain text"},
 		},
+		Nulls: [][]bool{nil, {false, false, true}},
 		RecordFields: map[int][]database.ResultField{2: {
 			{Name: "details", Type: "RECORD", Fields: []database.ResultField{{Name: "name", Type: "STRING"}}},
 			{Name: "scores", Type: "INTEGER[]"},
@@ -33,6 +34,9 @@ func TestFlattenResult(t *testing.T) {
 	}
 	if got.ColumnTypes[6] != "STRING" || got.ColumnTypes[7] != "INTEGER[]" {
 		t.Fatal("record leaf types were lost")
+	}
+	if !got.IsNull(0, 5) || !got.IsNull(1, 6) || got.IsNull(0, 6) {
+		t.Fatal("projection lost null distinctions")
 	}
 	if original.Columns[1] != "customer" || original.Rows[0][1][0] != '{' {
 		t.Fatal("flattening mutated the original result")

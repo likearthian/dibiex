@@ -55,6 +55,28 @@ func TestSharedDesignerPlansOnlyChanges(t *testing.T) {
 	}
 }
 
+func TestDesignerRequiresExplicitRemovalOfConstraintOnCommaNamedColumn(t *testing.T) {
+	definition := PostgreSQLTable{
+		Schema: "public", Name: "items", Owner: "owner",
+		Columns: []PostgreSQLColumn{
+			{Number: 1, Name: "id", Type: "integer"},
+			{Number: 2, Name: "a,b", Type: "integer"},
+		},
+		Constraints: []PostgreSQLConstraint{
+			{ID: 10, Name: "unique_value", Kind: "UNIQUE", Columns: "a,b", ReadOnlyReason: "Requires native definition"},
+		},
+	}
+	original := PostgreSQLTableDesign{
+		Table: Table{Schema: "public", Name: "items"}, Definition: definition,
+		constraintColumns: map[int64][]string{10: {"a,b"}},
+	}
+	draft := copyDesign(definition)
+	draft.Columns = draft.Columns[:1]
+	if _, err := original.Changes(draft); err == nil || !strings.Contains(err.Error(), "remove constraint unique_value explicitly") {
+		t.Fatalf("expected explicit constraint-removal error, got %v", err)
+	}
+}
+
 func TestSharedDesignerPostgreSQLIntegration(t *testing.T) {
 	dsn := os.Getenv("DBCRAFT_TEST_POSTGRES_DSN")
 	if dsn == "" {

@@ -70,6 +70,7 @@ type PostgreSQLTableDesign struct {
 	Definition                                    PostgreSQLTable
 	Columns                                       []PostgreSQLColumnEdit
 	PartitionSQL, DatabaseTablespace, Fingerprint string
+	constraintColumns                             map[int64][]string
 }
 
 func (c *Client) LoadPostgreSQLTableDesign(ctx context.Context, t Table) (PostgreSQLTableDesign, error) {
@@ -204,6 +205,10 @@ func readPostgreSQLTableDesign(ctx context.Context, tx *sql.Tx, t Table) (Postgr
 			return s, err
 		}
 		constraint.Columns, constraint.ReferenceColumns = strings.Join(names, ", "), strings.Join(referenceNames, ", ")
+		if s.constraintColumns == nil {
+			s.constraintColumns = make(map[int64][]string)
+		}
+		s.constraintColumns[constraint.ID] = names
 		constraint.OnDelete = map[string]string{"a": "NO ACTION", "r": "RESTRICT", "c": "CASCADE", "n": "SET NULL", "d": "SET DEFAULT"}[onDelete]
 		var flags map[string]any
 		if err = json.Unmarshal([]byte(raw), &flags); err != nil {

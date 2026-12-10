@@ -31,6 +31,18 @@ go build -o build/dibiex.exe .
 
 Use `go tool mygo build` for packaging, or `go tool mygo build -skip-installer` to produce a Windows executable without building an installer.
 
+### Windows updates
+
+Updater-enabled releases check after startup and daily while dibiex is open. **Main menu → Check for Updates…** checks on demand. Installing an update leaves the current session running until you choose to restart or reopen dibiex.
+
+For the first release, generate a signing key with `go tool mygo keygen` and keep a backup of the private key in your password manager. Set the GitHub Actions secret `MYGO_UPDATER_PRIVATE_KEY` to the contents of `mygo-update.key` and the repository variable `DIBIEX_UPDATE_PUBLIC_KEY` to the contents of `mygo-update.pub`. The desktop update feed requires publicly downloadable GitHub release assets.
+
+For a separate public release repository, set the variable `DIBIEX_RELEASE_REPOSITORY` to its `owner/repository` and set the secret `DIBIEX_RELEASE_TOKEN` to a token with Contents write access there. Use a repository that has a default branch.
+
+Set the release version in `mygo.json` and run **Draft desktop release** from the default branch. Review the draft's installers, signed archives, and per-platform manifests before publishing it. Install the first updater-enabled release manually. To verify delivery, publish a newer version signed by the same key and update from the first release.
+
+The macOS job uses a universal build and requires the `MACOS_SIGNING_IDENTITY` variable (the full Developer ID Application identity) and the `MACOS_CERTIFICATE` (base64-encoded .p12), `MACOS_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`, and `APPLE_APP_PASSWORD` secrets. Both jobs use the same MyGo update-signing key and attach their assets to the same draft.
+
 ### Connect to a database
 
 Choose **+** in Database Explorer, select an engine, and enter the connection details.

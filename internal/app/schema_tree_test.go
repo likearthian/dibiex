@@ -103,6 +103,33 @@ func TestNestedSchemaTree(t *testing.T) {
 	if !v.HasText("events") || !v.HasText("email") || v.HasText("event_names") {
 		t.Fatal("nested field search must reveal only matching loaded objects")
 	}
+	for _, branch := range []string{
+		"Toggle field payload",
+		"Toggle Columns for public.events",
+		"Toggle table public.events",
+		"Toggle Partitioned tables",
+		"Toggle public",
+		"Toggle Warehouse",
+	} {
+		if err := v.Click(branch); err != nil {
+			t.Fatal(err)
+		}
+		if v.HasText("email") {
+			t.Fatalf("%s did not hide matching descendants", branch)
+		}
+		if err := v.Click(branch); err != nil {
+			t.Fatal(err)
+		}
+		if !v.HasText("email") {
+			t.Fatalf("%s did not reveal matching descendants again", branch)
+		}
+	}
+	if err := v.Click("Collapse database objects"); err != nil {
+		t.Fatal(err)
+	}
+	if v.HasText("events") {
+		t.Fatal("collapse button did not hide filtered objects")
+	}
 	a.filter = ""
 	v.Frame()
 	for _, width := range []float32{340, 250, 190} {

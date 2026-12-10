@@ -76,6 +76,15 @@ func TestExplorerLargeBranchScopedSearch(t *testing.T) {
 	if a.explorerSearch.query != "TABLE_2999" {
 		t.Fatal("scoped search did not receive keyboard focus")
 	}
+	if err := v.Click("Toggle public"); err != nil {
+		t.Fatal(err)
+	}
+	if explorerTableRows(v) != 0 {
+		t.Fatal("collapsing the searched schema did not hide its matches")
+	}
+	if err := v.Click("Toggle public"); err != nil {
+		t.Fatal(err)
+	}
 	if got := explorerTableRows(v); got != 1 {
 		t.Fatalf("scoped search built %d rows, want 1", got)
 	}

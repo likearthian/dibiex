@@ -209,7 +209,7 @@ func extractParameters(sql string, engine database.Engine) ([]paramOccurrence, [
 			}
 		}
 
-		if sql[i] == '?' && !prevIsIdent {
+		if sql[i] == '?' && !prevIsIdent && engine != database.PostgreSQL {
 			if i+1 < len(sql) && (sql[i+1] == '|' || sql[i+1] == '&') {
 				i += 2
 				continue
@@ -269,6 +269,23 @@ func isNumberLiteral(s string) bool {
 }
 
 func quoteSQLString(s string, engine database.Engine) string {
+	if engine == database.BigQuery {
+		var literal strings.Builder
+		literal.WriteByte('\'')
+		for _, ch := range s {
+			switch {
+			case ch == '\\' || ch == '\'':
+				literal.WriteByte('\\')
+				literal.WriteRune(ch)
+			case unicode.IsControl(ch):
+				fmt.Fprintf(&literal, `\u%04x`, ch)
+			default:
+				literal.WriteRune(ch)
+			}
+		}
+		literal.WriteByte('\'')
+		return literal.String()
+	}
 	escaped := strings.ReplaceAll(s, "'", "''")
 	if engine == database.MySQL {
 		escaped = strings.ReplaceAll(escaped, `\`, `\\`)

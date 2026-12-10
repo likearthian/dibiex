@@ -26,14 +26,19 @@ type Result struct {
 	ColumnTypes  []string
 	RecordFields map[int][]ResultField
 	Rows         [][]string
+	Nulls        [][]bool // Tracks SQL NULL independently of the formatted cell text.
 	Elapsed      time.Duration
 	Truncated    bool
 	More         bool
 	RowsAffected int64
 }
 
+func (r Result) IsNull(row, column int) bool {
+	return row >= 0 && row < len(r.Nulls) && column >= 0 && column < len(r.Nulls[row]) && r.Nulls[row][column]
+}
+
 // ResultField describes a field in a positional query result record.
-// Repeated fields are leaves for display purposes.
+// Repeated fields use a [] type suffix. Repeated records retain their child schema.
 type ResultField struct {
 	Name, Type string
 	Fields     []ResultField
@@ -193,7 +198,9 @@ func (c *Client) query(ctx context.Context, statement string, maxRows, cellBytes
 			return out, err
 		}
 		row := make([]string, len(values))
+		nulls := make([]bool, len(values))
 		for i, value := range values {
+			nulls[i] = value == nil
 			if out.ColumnTypes[i] == "" && value != nil {
 				kind := "UNKNOWN"
 				switch value.(type) {
@@ -234,6 +241,7 @@ func (c *Client) query(ctx context.Context, statement string, maxRows, cellBytes
 			break
 		}
 		out.Rows = append(out.Rows, row)
+		out.Nulls = append(out.Nulls, nulls)
 	}
 	if err = rows.Err(); err != nil {
 		return out, fmt.Errorf("read rows: %w", err)
