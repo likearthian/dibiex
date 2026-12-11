@@ -24,7 +24,7 @@ func TestConnectionValidationAndQuoting(t *testing.T) {
 	if strings.Contains(cfg.Label(), cfg.Password) {
 		t.Fatal("password leaked into display label")
 	}
-	for _, invalid := range []Config{{Engine: PostgreSQL}, {Engine: BigQuery, Project: "p", Dataset: "d"}, {Engine: "unknown"}, {Engine: SQLite}} {
+	for _, invalid := range []Config{{Engine: PostgreSQL}, {Engine: BigQuery, Project: "p", Dataset: "d", MaxBytesBilled: -1}, {Engine: "unknown"}, {Engine: SQLite}} {
 		if invalid.Validate() == nil {
 			t.Fatalf("accepted invalid configuration: %+v", invalid)
 		}

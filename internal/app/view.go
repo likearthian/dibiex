@@ -2,8 +2,10 @@ package app
 
 import (
 	"fmt"
-	"github.com/egoist/mygo/ui"
 	"time"
+
+	"dibiex/internal/database"
+	"github.com/egoist/mygo/ui"
 )
 
 const sidePanelGap float32 = 8
@@ -245,7 +247,11 @@ func (a *App) queryPane(c *ui.Context, k palette) {
 			if toolbarAction(c, k, "execute-file", "Execute to File", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Execute to File · Ctrl/Cmd+Shift+Enter · Stream selection or active statement directly to a file").Clicked() {
 				a.openQueryExport()
 			}
-			if toolbarAction(c, k, "explain", "Explain", k.muted).Disabled(a.queryBusy() || a.client == nil || a.client.Engine() == "BigQuery").Tooltip("Explain · Query plan without executing the statement; unavailable in BigQuery").Clicked() {
+			if a.client.Engine() == database.BigQuery {
+				if toolbarAction(c, k, "explain", "Estimate query", k.muted).Disabled(a.queryBusy()).Tooltip("Estimate query · Validate and estimate bytes processed for the selection or active statement").Clicked() {
+					a.runAction(a.querySQL(), false, "estimate")
+				}
+			} else if toolbarAction(c, k, "explain", "Explain", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Explain · Query plan without executing the statement").Clicked() {
 				a.explain()
 			}
 			if toolbarAction(c, k, "settings", "Parameters", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Parameters · Set parameter values for the active query").Clicked() {

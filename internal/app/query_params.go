@@ -382,6 +382,8 @@ func (a *App) runAction(query string, write bool, action string) {
 			a.runSQL(query, write)
 		case "explain":
 			a.runExplain(query)
+		case "estimate":
+			a.estimateBigQuery(query)
 		case "export":
 			a.openQueryExportWithSQL(query)
 		}
@@ -494,6 +496,8 @@ func (a *App) submitQueryParams() {
 		a.runSQL(substituted, write)
 	case "explain":
 		a.runExplain(substituted)
+	case "estimate":
+		a.estimateBigQuery(substituted)
 	case "export":
 		a.openQueryExportWithSQL(substituted)
 	}

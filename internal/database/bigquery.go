@@ -57,6 +57,28 @@ func (c *Client) bigQueryQuery(statement string) *bigquery.Query {
 func (c *Client) startBigQuery(ctx context.Context, statement string) (*bigquery.Job, error) {
 	return c.bigQueryQuery(statement).Run(ctx)
 }
+
+func (c *Client) EstimateBigQuery(ctx context.Context, statement string) (*int64, error) {
+	q := c.bigQueryQuery(statement)
+	q.DryRun = true
+	// Keep the scan estimate independent of the billing cap on the live job.
+	q.MaxBytesBilled = 0
+	job, err := q.Run(ctx)
+	if err != nil {
+		return nil, err
+	}
+	status := job.LastStatus()
+	if status == nil {
+		return nil, nil
+	}
+	if err := status.Err(); err != nil {
+		return nil, err
+	}
+	if status.Statistics == nil {
+		return nil, nil
+	}
+	return &status.Statistics.TotalBytesProcessed, nil
+}
 func cancelBigQueryOnError(ctx context.Context, job *bigquery.Job) {
 	if ctx.Err() == nil {
 		return

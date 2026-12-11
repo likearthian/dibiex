@@ -11,9 +11,21 @@ type tableMenuState struct {
 	path []int
 }
 
+func (a *App) tableQueryItems(c *ui.Context, table database.Table, engine database.Engine) []tableMenuItem {
+	return []tableMenuItem{
+		{label: "Copy Name", icon: "copy", action: func() {
+			c.WriteClipboard(table.Reference(engine))
+		}},
+		{label: "Query", icon: "console", action: func() {
+			a.activateConnection()
+			a.addQuery(table.Preview(engine))
+		}},
+	}
+}
+
 func (a *App) tableActions(c *ui.Context, k palette, row ui.Element, table database.Table) bool {
 	if !a.client.SupportsPostgreSQLTools() || table.Kind != "" && table.Kind != "Tables" && table.Kind != "Partitioned tables" {
-		objectActions(c, k, row, table.Label(), func(m *ui.Menu) { a.tableMenu(m, table) })
+		objectActions(c, k, row, table.Label(), func(m *ui.Menu) { a.tableMenu(c, m, table) })
 		return false
 	}
 	return a.postgresTableActions(c, k, row, table)
@@ -40,7 +52,8 @@ func (a *App) postgresTableActions(c *ui.Context, k palette, row ui.Element, tab
 	}
 	if state.id == table.ID() {
 		ui.PopoverBase(c.Key("table-menu:"+table.ID()), row, &state.open, func(panel ui.Element) {
-			a.drawTableMenu(c, k, panel, a.postgresTableItems(table))
+			items := a.tableQueryItems(c, table, database.PostgreSQL)
+			a.drawTableMenu(c, k, panel, append(items, a.postgresTableItems(table)...))
 		})
 	}
 	return clicked || right

@@ -123,8 +123,8 @@ func (cfg Config) Validate() error {
 		if err := cfg.validateBigQueryAuth(); err != nil {
 			return err
 		}
-		if cfg.MaxBytesBilled <= 0 {
-			return fmt.Errorf("maximum bytes billed must be greater than zero")
+		if cfg.MaxBytesBilled < 0 {
+			return fmt.Errorf("maximum bytes billed cannot be negative")
 		}
 		if len(cfg.BigQueryProjects()) > MaxBigQueryProjects {
 			return fmt.Errorf("a connection supports up to %d projects", MaxBigQueryProjects)

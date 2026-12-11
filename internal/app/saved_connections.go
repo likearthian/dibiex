@@ -148,11 +148,14 @@ func (a *App) formConfig() (database.Config, error) {
 	cfg := f.config
 	cfg.Engine = database.Engine(f.engine)
 	if cfg.Engine == database.BigQuery {
-		n, err := strconv.ParseInt(f.maxBytes, 10, 64)
-		if err != nil {
-			return cfg, fmt.Errorf("enter a whole number for maximum bytes billed")
+		cfg.MaxBytesBilled = 0
+		if value := strings.TrimSpace(f.maxBytes); value != "" {
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return cfg, fmt.Errorf("enter a whole number for maximum bytes billed")
+			}
+			cfg.MaxBytesBilled = n
 		}
-		cfg.MaxBytesBilled = n
 	}
 	return cfg, cfg.Validate()
 }

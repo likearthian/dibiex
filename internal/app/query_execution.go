@@ -146,9 +146,15 @@ func (a *App) startQuery(query string, write bool) {
 		var cursor *database.PostgreSQLCursor
 		var err error
 		reconnected := false
-		if session == nil {
+		if client.Engine() == database.BigQuery && !browse {
+			_, err = client.EstimateBigQuery(ctx, query)
+			if err != nil {
+				err = fmt.Errorf("BigQuery validation failed: %w", err)
+			}
+		}
+		if err == nil && session == nil {
 			session, err = client.NewInteractiveQuerySession(ctx)
-		} else if probeSession {
+		} else if err == nil && probeSession {
 			session, reconnected, err = session.CheckInteractiveSession(ctx)
 		}
 		if err == nil {

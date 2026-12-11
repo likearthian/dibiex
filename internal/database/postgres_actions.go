@@ -250,7 +250,7 @@ func (c *Client) ReadPostgreSQLTablePage(ctx context.Context, t Table, limit, of
 		row := make([]TableCell, len(cols))
 		for i, value := range values {
 			if len(value.String) > 4<<10 {
-				return data, fmt.Errorf("cell exceeds 4 KiB; use Query Tool to inspect this table without editing")
+				return data, fmt.Errorf("cell exceeds 4 KiB; use Query from the table menu to inspect this table without editing")
 			}
 			total += len(value.String)
 			row[i] = TableCell{Text: value.String, Null: !value.Valid, Include: true}

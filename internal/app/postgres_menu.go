@@ -85,7 +85,6 @@ func (a *App) postgresTableItems(t database.Table) []tableMenuItem {
 		{label: "Truncate", icon: "trash", children: truncate},
 		{label: "View/Edit Data", icon: "table", children: data},
 		action("Search Objects…", "search", "Search Objects"),
-		{label: "Query Tool", icon: "console", action: func() { a.tableQuery(t, "query", t.Preview(database.PostgreSQL), false) }},
 		action("Properties…", "inspector", "Properties"),
 	}
 }

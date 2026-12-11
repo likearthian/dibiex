@@ -311,8 +311,8 @@ func (a *App) connectionFormView(c *ui.Context, k palette, native bool) {
 					}
 					connectionField(c, k, "Default dataset ID (optional)", &form.config.Dataset, false)
 					connectionField(c, k, "Location (optional, e.g. US or asia-southeast2)", &form.config.Location, false)
-					connectionField(c, k, "Maximum bytes billed per query", &form.maxBytes, false)
-					ui.Text(c, "Queries may incur Google Cloud charges. The default billing cap is 1 GiB per query.").FontSize(11).TextColor(k.muted)
+					connectionField(c, k, "Maximum bytes billed per query (optional)", &form.maxBytes, false)
+					ui.Text(c, "Leave blank or enter 0 to use the BigQuery billing project default. New connections start at 1 GiB per query.").FontSize(11).TextColor(k.muted)
 				}
 			})
 		})

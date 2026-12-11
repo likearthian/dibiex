@@ -33,11 +33,7 @@ func (a *App) editConnection(name string, cfg database.Config) {
 	if a.busy {
 		return
 	}
-	maxBytes := cfg.MaxBytesBilled
-	if maxBytes <= 0 {
-		maxBytes = 1073741824
-	}
-	a.connectionForm = connectionForm{name: name, originalName: name, engine: string(cfg.Engine), config: cfg, maxBytes: strconv.FormatInt(maxBytes, 10)}
+	a.connectionForm = connectionForm{name: name, originalName: name, engine: string(cfg.Engine), config: cfg, maxBytes: strconv.FormatInt(cfg.MaxBytesBilled, 10)}
 	a.connectionForm.config.Password = ""
 	if credential, ok := a.credential(name, cfg); ok {
 		a.connectionForm.passwordMode = credential.Mode
@@ -132,8 +128,15 @@ func (a *App) schemaMenu(m *ui.Menu, s database.Schema, index int) {
 	}
 }
 
-func (a *App) tableMenu(m *ui.Menu, t database.Table) {
+func (a *App) tableMenu(c *ui.Context, m *ui.Menu, t database.Table) {
 	engine := a.client.Engine()
+	for _, item := range a.tableQueryItems(c, t, engine) {
+		if m.Item(item.label).Chosen() {
+			item.action()
+			return
+		}
+	}
+	m.Separator()
 	if a.client.Settings().IsAdobeQueryService() {
 		if m.Item("Open dataset").Disabled(a.busy).Chosen() {
 			a.openTableView(t)

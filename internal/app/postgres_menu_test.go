@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestPostgreSQLTableMenuAndQueryTool(t *testing.T) {
+func TestPostgreSQLTableMenuAndQuery(t *testing.T) {
 	a := &App{connection: "Development"}
 	table := database.Table{Schema: "a schema", Name: `odd"table`}
 	v := ui.NewTester(func(c *ui.Context) {
@@ -29,7 +29,7 @@ func TestPostgreSQLTableMenuAndQueryTool(t *testing.T) {
 	if err := v.Click("Actions for " + table.Label()); err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []string{"Count Rows", "Create", "Drop", "Drop (Cascade)", "Refresh…", "Restore…", "Backup…", "Import/Export Data…", "Reset Statistics", "ERD For Table", "Maintenance…", "Scripts", "Truncate", "View/Edit Data", "Search Objects…", "Query Tool", "Properties…"} {
+	for _, label := range []string{"Copy Name", "Query", "Count Rows", "Create", "Drop", "Drop (Cascade)", "Refresh…", "Restore…", "Backup…", "Import/Export Data…", "Reset Statistics", "ERD For Table", "Maintenance…", "Scripts", "Truncate", "View/Edit Data", "Search Objects…", "Properties…"} {
 		if _, ok := v.Find(label); !ok {
 			t.Fatalf("missing PostgreSQL table menu item %s", label)
 		}
@@ -72,11 +72,20 @@ func TestPostgreSQLTableMenuAndQueryTool(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := v.Click("Query Tool"); err != nil {
+	if err := v.Click("Copy Name"); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.Clipboard(); got != `"a schema"."odd""table"` {
+		t.Fatalf("Copy Name copied %q", got)
+	}
+	if err := v.Click("Actions for " + table.Label()); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Click("Query"); err != nil {
 		t.Fatal(err)
 	}
 	if len(a.tabs) != 1 || a.querySQL() != table.Preview(database.PostgreSQL) {
-		t.Fatal("Query Tool did not create a safely quoted SQL draft")
+		t.Fatal("Query did not create a safely quoted SQL draft")
 	}
 }
 

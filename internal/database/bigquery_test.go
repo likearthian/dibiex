@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,48 @@ import (
 	bqapi "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
 )
+
+func TestBigQueryEstimate(t *testing.T) {
+	const missingFilter = "Cannot query table without a filter over column event_date"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var job bqapi.Job
+		if r.Method != http.MethodPost || r.URL.Path != "/projects/billing/jobs" || json.NewDecoder(r.Body).Decode(&job) != nil ||
+			job.Configuration == nil || job.Configuration.Query == nil || job.JobReference == nil {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		q := job.Configuration.Query
+		if !job.Configuration.DryRun || q.MaximumBytesBilled != 0 || job.JobReference.Location != "US" ||
+			q.DefaultDataset == nil || q.DefaultDataset.ProjectId != "data" || q.DefaultDataset.DatasetId != "analytics" {
+			t.Errorf("unexpected dry run configuration: %+v", job.Configuration)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !strings.Contains(q.Query, "WHERE") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": 400, "message": missingFilter}})
+			return
+		}
+		job.Status = &bqapi.JobStatus{State: "DONE"}
+		job.Statistics = &bqapi.JobStatistics{TotalBytesProcessed: 2 << 30}
+		_ = json.NewEncoder(w).Encode(job)
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	bq, err := bigquery.NewClient(ctx, "billing", option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bq.Close()
+	client := &Client{bq: bq, config: Config{Engine: BigQuery, Project: "billing", DatasetProject: "data", Dataset: "analytics", Location: "US", MaxBytesBilled: 1 << 30}}
+	bytes, err := client.EstimateBigQuery(ctx, "SELECT * FROM events WHERE event_date = CURRENT_DATE()")
+	if err != nil || bytes == nil || *bytes != 2<<30 {
+		t.Fatalf("expected 2 GiB estimate, got %v, %v", bytes, err)
+	}
+	if _, err := client.EstimateBigQuery(ctx, "SELECT * FROM events LIMIT 1"); err == nil || !strings.Contains(err.Error(), missingFilter) {
+		t.Fatalf("expected partition filter error, got %v", err)
+	}
+}
 
 func TestBigQuerySimulation(t *testing.T) {
 	endpoint := os.Getenv("DBCRAFT_BIGQUERY_ENDPOINT")
