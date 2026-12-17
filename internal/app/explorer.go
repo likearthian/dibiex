@@ -121,6 +121,7 @@ func (a *App) loadSchema(index int, force ...bool) {
 				}
 				if err != nil {
 					a.schemaErrors[id] = err.Error()
+					a.finishSQLDefinition(id, err)
 					return
 				}
 				a.schemas[i].Tables, a.schemas[i].Loaded = tables, true
@@ -132,6 +133,7 @@ func (a *App) loadSchema(index int, force ...bool) {
 						a.treeClosed[key] = true
 					}
 				}
+				a.finishSQLDefinition(id, nil)
 				return
 			}
 		})
@@ -382,7 +384,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 			if schemaMatch || strings.Contains(strings.ToLower(table.Name), filter) || columnsMatch(a.metadata[table.ID()].Columns, filter) {
 				group := tableGroup(table)
 				counts[group]++
-				if len(groups[group]) < explorerObjectLimit {
+				if len(groups[group]) < explorerObjectLimit || a.selectedTree == "table:"+table.ID() {
 					groups[group] = append(groups[group], table)
 				}
 				tableCount++
@@ -458,11 +460,22 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 			}
 			visible := min(len(objects), limit)
 			remaining -= visible
-			for _, table := range objects[:visible] {
+			rows := objects[:visible]
+			for _, table := range objects[visible:] {
+				if a.selectedTree == "table:"+table.ID() {
+					rows = append(rows[:len(rows):len(rows)], table)
+					break
+				}
+			}
+			for _, table := range rows {
 				key := "table:" + table.ID()
 				reveal := filter != "" && !scoped
 				open := a.explorerBranchOpen(key, !a.treeClosed[key], reveal)
 				row := ui.Row(c.Key(table.ID())).FillWidth().MinWidth(0).Height(28).Padding(0, 6, 0, min(float32(68+tableShift*18), max(float32(8), a.explorerWidth-100))).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Inspect table " + table.Label()).Tooltip(table.Label())
+				if a.revealExplorerRow == key {
+					row.ScrollIntoView()
+					a.revealExplorerRow = ""
+				}
 				if a.selectedTree == "table:"+table.ID() || a.selectedTree == "" && a.activeTable == table.ID() {
 					row.Background(k.selected)
 				} else if row.Hovered() {

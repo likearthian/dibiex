@@ -59,6 +59,7 @@ type queryTab struct {
 	signatureHelp      *sqlSignatureHelp
 	signatureDismissed bool
 	cursorFetch        bool
+	definitionCue      sqlDefinitionCue
 	session            *database.Client
 	sessionUsedAt      time.Time
 	querySchemas       []database.Schema
@@ -272,8 +273,19 @@ func (a *App) sqlEditor(c *ui.Context) {
 		t.engine = engine
 	}
 	t.state.OnCompletion = func(r editor.CompletionRequest) { a.completeSQL(t, r) }
-	t.state.OnHover = func(r editor.HoverRequest) { a.hoverSQL(t, r) }
+	t.state.OnDefinition = func(offset int) { a.goToSQLDefinition(t, offset) }
+	// MyGo's default link cue underlines every word. Style only the range
+	// that SQL resolution identifies as navigable.
+	t.state.NoDefinitionLink = true
+	navigationModifier := c.Modifiers() == ui.Cmd
+	t.state.HoverDelay = 0
+	if navigationModifier {
+		t.state.HoverDelay = 160 * time.Millisecond
+	}
 	t.state.OnInput = func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputScroll || ev.Kind == ui.InputPointerDown {
+			t.definitionCue = sqlDefinitionCue{}
+		}
 		if engine == database.BigQuery && ev.Kind == ui.InputText && ev.Text == "`" {
 			sel := t.state.Selection()
 			sql := t.state.Buffer.String()
@@ -299,8 +311,34 @@ func (a *App) sqlEditor(c *ui.Context) {
 		}
 		return false
 	}
-	ui.Column(c.Key("sql-editor-area")).Grow(1).MinHeight(0).MinWidth(0).Children(func() {
-		editor.View(c.Key(fmt.Sprintf("sql-editor-%p-%d", a, t.id)), &t.state).Grow(1).MinHeight(0).MinWidth(0)
+	area := ui.Column(c.Key("sql-editor-area")).Grow(1).MinHeight(0).MinWidth(0)
+	x, y, over := area.PointerPosition()
+	services := c.Services()
+	t.state.OnHover = func(r editor.HoverRequest) {
+		target, ok := a.hoverSQL(t, r)
+		cue := sqlDefinitionCue{}
+		if ok && over {
+			cue = sqlDefinitionCue{start: target.start, end: target.end, version: r.Version, x: x, y: y}
+		}
+		if cue != t.definitionCue {
+			t.definitionCue = cue
+			services.Invalidate()
+		}
+	}
+	cue := t.definitionCue
+	// Allow movement within a character cell before MyGo reports a new offset.
+	const pointerSlop = 3
+	highlight := navigationModifier && over && cue.end > cue.start && cue.version == t.state.Buffer.Version() &&
+		x >= cue.x-pointerSlop && x <= cue.x+pointerSlop && y >= cue.y-pointerSlop && y <= cue.y+pointerSlop
+	t.state.TextBackgrounds = nil
+	if highlight {
+		t.state.TextBackgrounds = []editor.TextBackground{{Start: cue.start, End: cue.end, Color: k.accent.Alpha(.32)}}
+	}
+	area.Children(func() {
+		view := editor.View(c.Key(fmt.Sprintf("sql-editor-%p-%d", a, t.id)), &t.state).Grow(1).MinHeight(0).MinWidth(0)
+		if highlight {
+			view.Cursor(ui.CursorPointer)
+		}
 		if t.state.Focused() {
 			adobe := a.client != nil && a.client.Settings().IsAdobeQueryService()
 			if help := t.functionHelp(engine, adobe); help != nil {

@@ -27,17 +27,18 @@ type sqlHoverSpan struct {
 }
 
 type sqlHover struct {
-	start int
-	end   int
-	text  string
-	spans []sqlHoverSpan
-	meta  string
-	body  string
+	start      int
+	end        int
+	text       string
+	spans      []sqlHoverSpan
+	meta       string
+	body       string
+	definition string
 }
 
-func (a *App) hoverSQL(t *queryTab, r editor.HoverRequest) {
+func (a *App) hoverSQL(t *queryTab, r editor.HoverRequest) (sqlDefinitionTarget, bool) {
 	if a.closed || t.state.Buffer.Version() != r.Version {
-		return
+		return sqlDefinitionTarget{}, false
 	}
 	engine := t.engine
 	if a.client != nil {
@@ -45,12 +46,20 @@ func (a *App) hoverSQL(t *queryTab, r editor.HoverRequest) {
 	}
 	adobe := a.client != nil && a.client.Settings().IsAdobeQueryService()
 	hover := sqlHoverAt(t.state.Buffer.String(), r.Offset, engine, adobe, a.schemas, a.metadata)
-	if hover == nil {
-		return
+	target, ok := a.editorDefinitionAt(t, r.Offset)
+	if ok {
+		if hover == nil {
+			hover = &sqlHover{}
+		}
+		hover.start, hover.end = target.start, target.end
+		hover.definition = definitionHint(target)
 	}
-	t.state.ShowHover(hover.start, hover.end, "", func(c *ui.Context) {
-		hoverCardView(c, hover)
-	})
+	if hover != nil {
+		t.state.ShowHover(hover.start, hover.end, "", func(c *ui.Context) {
+			hoverCardView(c, hover)
+		})
+	}
+	return target, ok
 }
 
 func hoverSpanColor(kind sqlHoverSpanKind, k palette, dark bool) ui.Color {
@@ -107,6 +116,13 @@ func hoverCardView(c *ui.Context, h *sqlHover) {
 		if h.body != "" {
 			ui.Text(c, h.body).FontSize(12).TextColor(k.text)
 		}
+		if h.definition != "" {
+			color := k.muted
+			if c.Modifiers() == ui.Cmd {
+				color = k.accent
+			}
+			ui.Text(c, h.definition).FontSize(11).FontWeight(600).TextColor(color)
+		}
 	})
 }
 
@@ -115,7 +131,7 @@ func sqlHoverAt(sql string, offset int, engine database.Engine, adobe bool, sche
 		return nil
 	}
 	lo, hi := statementRange(sql, offset, engine)
-	tokens, _ := completionTokens(sql[lo:hi], engine)
+	tokens, _ := sqlEditorTokens(sql[lo:hi], engine, true)
 	if len(tokens) == 0 || len(tokens) > 32768 {
 		return nil
 	}
@@ -236,6 +252,15 @@ func sqlHoverAt(sql string, offset int, engine database.Engine, adobe bool, sche
 		adobe:     adobe,
 	}
 	scope, inference := inferCompletionScope(ctx, engine, schemas, metadata)
+	if alias, ok := scope.aliasAt(tokens, idx); ok {
+		preview := alias.preview(sql[lo:hi])
+		return &sqlHover{
+			start: start, end: end,
+			text:  fmt.Sprintf("%s %s → %s", alias.kind, alias.name.text, preview),
+			spans: []sqlHoverSpan{{hoverSpanKeyword, alias.kind}, {hoverSpanPunct, " "}, {hoverSpanIdent, alias.name.text}},
+			body:  preview,
+		}
+	}
 
 	// 2. Qualified column / struct / array-of-struct field.
 	if len(qualifier) > 0 && scope != nil {
@@ -295,31 +320,6 @@ func sqlHoverAt(sql string, offset int, engine database.Engine, adobe bool, sche
 					end:   end,
 					text:  fmt.Sprintf("CTE %s", cte.name),
 					spans: []sqlHoverSpan{{hoverSpanKeyword, "CTE"}, {hoverSpanPunct, " "}, {hoverSpanIdent, cte.name}},
-				}
-			}
-			for _, src := range current.sources {
-				if src.name != "" && inference.name(src.name) == nameKey {
-					if len(src.path) > 0 {
-						target := strings.Join(src.path, ".")
-						return &sqlHover{
-							start: start,
-							end:   end,
-							text:  fmt.Sprintf("alias %s -> %s", src.name, target),
-							spans: []sqlHoverSpan{
-								{hoverSpanKeyword, "alias"},
-								{hoverSpanPunct, " "},
-								{hoverSpanIdent, src.name},
-								{hoverSpanPunct, " -> "},
-								{hoverSpanType, target},
-							},
-						}
-					}
-					return &sqlHover{
-						start: start,
-						end:   end,
-						text:  fmt.Sprintf("relation alias %s", src.name),
-						spans: []sqlHoverSpan{{hoverSpanKeyword, "alias"}, {hoverSpanPunct, " "}, {hoverSpanIdent, src.name}},
-					}
 				}
 			}
 		}

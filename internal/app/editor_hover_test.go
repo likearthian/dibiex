@@ -93,7 +93,7 @@ func TestSQLHoverAt(t *testing.T) {
 			engine:   database.PostgreSQL,
 			schemas:  schemas,
 			metadata: metadata,
-			want:     "alias u -> public.users",
+			want:     "Relation alias u → public.users",
 		},
 		{
 			name:     "qualified column hover",

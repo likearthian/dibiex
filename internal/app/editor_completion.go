@@ -69,6 +69,10 @@ type completionToken struct {
 // Lex only a bounded statement. Strings/comments are omitted; blocked reports
 // an unfinished literal, comment or quoted identifier at the caret.
 func completionTokens(sql string, engine database.Engine) ([]completionToken, bool) {
+	return sqlEditorTokens(sql, engine, false)
+}
+
+func sqlEditorTokens(sql string, engine database.Engine, keepLiterals bool) ([]completionToken, bool) {
 	var tokens []completionToken
 	for i := 0; i < len(sql); {
 		start := i
@@ -116,6 +120,9 @@ func completionTokens(sql string, engine database.Engine) ([]completionToken, bo
 					return tokens, true
 				}
 				i = j + 1 + end + len(tag)
+				if keepLiterals {
+					tokens = append(tokens, completionToken{start: start, end: i})
+				}
 				continue
 			}
 		}
@@ -157,6 +164,8 @@ func completionTokens(sql string, engine database.Engine) ([]completionToken, bo
 			}
 			if !literal {
 				tokens = append(tokens, completionToken{value.String(), start, i, true, true})
+			} else if keepLiterals {
+				tokens = append(tokens, completionToken{start: start, end: i})
 			}
 			continue
 		}

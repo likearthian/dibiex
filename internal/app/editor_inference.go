@@ -21,12 +21,14 @@ type sqlInference struct {
 }
 
 type inferredSource struct {
-	name    string
-	path    []string
-	query   *inferredScope
-	names   []string
-	cte     bool
-	binding *inferredSource
+	name                         string
+	path                         []string
+	query                        *inferredScope
+	names                        []string
+	cte                          bool
+	binding                      *inferredSource
+	definition                   completionToken
+	referenceStart, referenceEnd int
 }
 
 type inferredScope struct {
@@ -128,7 +130,7 @@ func (in *sqlInference) scope(tokens []completionToken, parent *inferredScope, c
 			i++
 		}
 		for i < len(tokens) && tokens[i].identifier {
-			source := &inferredSource{name: tokens[i].text, cte: true}
+			source := &inferredSource{name: tokens[i].text, cte: true, definition: tokens[i]}
 			i++
 			if i < len(tokens) && tokens[i].text == "(" {
 				end := tokenClose(tokens, i)
@@ -203,6 +205,7 @@ func (in *sqlInference) scope(tokens []completionToken, parent *inferredScope, c
 			break
 		}
 		source := &inferredSource{}
+		source.referenceStart = tokens[j].start
 		if tokens[j].text == "(" {
 			open, close := j, tokenClose(tokens, j)
 			if queryTokens(tokens[open+1 : close]) {
@@ -239,12 +242,16 @@ func (in *sqlInference) scope(tokens []completionToken, parent *inferredScope, c
 			j--
 			continue
 		}
+		if j < end {
+			source.referenceEnd = tokens[j].end
+		}
 		if j+1 < end && tokens[j+1].keyword("AS") {
 			j++
 		}
 		if j+1 < end && tokens[j+1].identifier && (tokens[j+1].quoted || !completionReserved(tokens[j+1].text)) {
 			j++
 			source.name = tokens[j].text
+			source.definition = tokens[j]
 		}
 		if j+1 < end && tokens[j+1].text == "(" {
 			close := tokenClose(tokens, j+1)
@@ -327,39 +334,10 @@ func (in *sqlInference) physical(path []string) []database.Column {
 		return cols
 	}
 	in.physicalCache[key] = nil
-	var matches []database.Table
-	for _, schema := range in.schemas {
-		for _, table := range schema.Tables {
-			in.work++
-			if in.work > 100000 {
-				return nil
-			}
-			parts := []string{table.Project, table.Schema, table.Name}
-			matchPath := path
-			if in.engine == database.BigQuery && len(path) == 1 {
-				matchPath = strings.Split(path[0], ".")
-			}
-			match := len(matchPath) > 0 && len(matchPath) <= len(parts)
-			if match {
-				for i, name := range matchPath {
-					if in.name(name) != in.name(parts[len(parts)-len(matchPath)+i]) {
-						match = false
-						break
-					}
-				}
-			}
-			if match {
-				matches = append(matches, table)
-				if len(matches) > 1 {
-					return nil
-				}
-			}
-		}
-	}
-	if len(matches) != 1 {
+	table, ok := in.table(path)
+	if !ok {
 		return nil
 	}
-	table := matches[0]
 	if m, ok := in.metadata[table.ID()]; ok {
 		in.physicalCache[key] = m.Columns
 		return m.Columns
@@ -373,6 +351,40 @@ func (in *sqlInference) physical(path []string) []database.Column {
 		in.missing = append(in.missing, table)
 	}
 	return nil
+}
+
+func (in *sqlInference) table(path []string) (database.Table, bool) {
+	if in.engine == database.BigQuery && len(path) == 1 {
+		path = strings.Split(path[0], ".")
+	}
+	if len(path) == 0 || len(path) > 3 {
+		return database.Table{}, false
+	}
+	var found database.Table
+	foundMatch := false
+	for _, schema := range in.schemas {
+		for _, table := range schema.Tables {
+			in.work++
+			if in.work > 100000 {
+				return database.Table{}, false
+			}
+			parts := []string{table.Project, table.Schema, table.Name}
+			match := true
+			for i, name := range path {
+				if in.name(name) != in.name(parts[len(parts)-len(path)+i]) {
+					match = false
+					break
+				}
+			}
+			if match {
+				if foundMatch {
+					return database.Table{}, false
+				}
+				found, foundMatch = table, true
+			}
+		}
+	}
+	return found, foundMatch
 }
 
 func (source *inferredSource) columns(in *sqlInference) []database.Column {
@@ -571,7 +583,9 @@ func (s *inferredScope) outputAliasesVisible(caret int) bool {
 		if t.keyword("SELECT") || t.keyword("FROM") || t.keyword("WHERE") || t.keyword("HAVING") {
 			visible = false
 		}
-		if t.keyword("ORDER") || t.keyword("GROUP") || t.keyword("QUALIFY") && s.inference.engine == database.BigQuery {
+		if t.keyword("ORDER") || t.keyword("GROUP") ||
+			t.keyword("QUALIFY") && s.inference.engine == database.BigQuery ||
+			t.keyword("HAVING") && (s.inference.engine == database.BigQuery || s.inference.engine == database.MySQL || s.inference.engine == database.SQLite) {
 			visible = true
 		}
 	}
@@ -623,37 +637,39 @@ func (s *inferredScope) reference(path []string) (database.Column, bool) {
 	return result, count == 1
 }
 
-func (s *inferredScope) projection(tokens []completionToken) []database.Column {
-	if len(tokens) == 0 {
-		return []database.Column{{}}
-	}
+func projectionAlias(tokens []completionToken) (completionToken, []completionToken) {
 	// Only aliases at the expression's own level name its output. AS inside
 	// CAST or a scalar subquery does not name the containing expression.
-	alias := ""
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].text == "(" {
 			i = tokenClose(tokens, i)
 			continue
 		}
 		if tokens[i].keyword("AS") && i+2 == len(tokens) && tokens[i+1].identifier {
-			alias = tokens[i+1].text
-			tokens = tokens[:i]
-			break
+			if i > 0 {
+				return tokens[i+1], tokens[:i]
+			}
 		}
 	}
-	if alias == "" && len(tokens) > 1 {
+	if len(tokens) > 1 {
 		last, prev := tokens[len(tokens)-1], tokens[len(tokens)-2]
 		if last.identifier && (last.quoted || !completionReserved(last.text)) && (prev.identifier || prev.text == ")" || prev.text == "" || prev.text >= "0" && prev.text <= "9") && !prev.keyword("COLLATE") {
-			alias = last.text
-			tokens = tokens[:len(tokens)-1]
+			return last, tokens[:len(tokens)-1]
 		}
 	}
-	if alias != "" {
-		col, ok := s.reference(tokenPath(tokens))
+	return completionToken{}, tokens
+}
+
+func (s *inferredScope) projection(tokens []completionToken) []database.Column {
+	if len(tokens) == 0 {
+		return []database.Column{{}}
+	}
+	if alias, expression := projectionAlias(tokens); alias.identifier {
+		col, ok := s.reference(tokenPath(expression))
 		if !ok {
 			col = database.Column{}
 		}
-		col.Name = alias
+		col.Name = alias.text
 		return []database.Column{col}
 	}
 	if len(tokens) == 1 && tokens[0].text == "*" {
@@ -673,6 +689,55 @@ func (s *inferredScope) projection(tokens []completionToken) []database.Column {
 	return []database.Column{{}}
 }
 
+func (s *inferredScope) projections(yield func([]completionToken) bool) {
+	tokens := s.tokens
+	start := s.body
+	if start >= len(tokens) || !tokens[start].keyword("SELECT") {
+		return
+	}
+	start++
+	if start < len(tokens) && tokens[start].keyword("AS") {
+		return
+	}
+	if start < len(tokens) && (tokens[start].keyword("DISTINCT") || tokens[start].keyword("ALL")) {
+		start++
+		if start+1 < len(tokens) && tokens[start].keyword("ON") && tokens[start+1].text == "(" {
+			start = tokenClose(tokens, start+1) + 1
+		}
+	}
+	start = min(start, len(tokens))
+	brackets := 0
+	for i := start; i <= len(tokens); i++ {
+		if i < len(tokens) && tokens[i].text == "(" {
+			i = tokenClose(tokens, i)
+			if i < len(tokens) {
+				continue
+			}
+		}
+		if i < len(tokens) && !tokens[i].quoted {
+			switch tokens[i].text {
+			case "[":
+				brackets++
+			case "]":
+				brackets = max(0, brackets-1)
+			}
+		}
+		if i < len(tokens) && brackets > 0 {
+			continue
+		}
+		end := i >= len(tokens) || tokens[i].keyword("FROM") || tokens[i].keyword("WHERE") || tokens[i].keyword("UNION") || tokens[i].keyword("INTERSECT") || tokens[i].keyword("ORDER") || tokens[i].keyword("LIMIT") || tokens[i].keyword("GROUP") || tokens[i].keyword("HAVING") || tokens[i].keyword("QUALIFY") || tokens[i].keyword("EXCEPT") && (i+1 >= len(tokens) || tokens[i+1].text != "(") || tokens[i].text == ";"
+		if end || tokens[i].text == "," {
+			if !yield(tokens[start:i]) {
+				return
+			}
+			start = i + 1
+		}
+		if end {
+			break
+		}
+	}
+}
+
 func (s *inferredScope) outputs() []database.Column {
 	if s == nil || s.resolving {
 		return nil
@@ -682,44 +747,19 @@ func (s *inferredScope) outputs() []database.Column {
 	}
 	s.resolving = true
 	defer func() { s.resolving = false; s.resolved = true }()
-	tokens := s.tokens
-	start := s.body
-	if start >= len(tokens) || !tokens[start].keyword("SELECT") {
-		return nil
-	}
-	start++
-	if start < len(tokens) && tokens[start].keyword("AS") {
-		return nil
-	}
-	if start < len(tokens) && (tokens[start].keyword("DISTINCT") || tokens[start].keyword("ALL")) {
-		start++
-		if start+1 < len(tokens) && tokens[start].keyword("ON") && tokens[start+1].text == "(" {
-			start = tokenClose(tokens, start+1) + 1
+	first := true
+	for expr := range s.projections {
+		if first {
+			s.outputKnown = true
+			first = false
 		}
-	}
-	start = min(start, len(tokens))
-	s.outputKnown = true
-	for i := start; i <= len(tokens); i++ {
-		if i < len(tokens) && tokens[i].text == "(" {
-			i = tokenClose(tokens, i)
-			if i < len(tokens) {
-				continue
-			}
+		cols := s.projection(expr)
+		if cols == nil {
+			s.outputKnown = false
 		}
-		end := i >= len(tokens) || tokens[i].keyword("FROM") || tokens[i].keyword("WHERE") || tokens[i].keyword("UNION") || tokens[i].keyword("INTERSECT") || tokens[i].keyword("ORDER") || tokens[i].keyword("LIMIT") || tokens[i].keyword("GROUP") || tokens[i].keyword("HAVING") || tokens[i].keyword("QUALIFY") || tokens[i].keyword("EXCEPT") && (i+1 >= len(tokens) || tokens[i+1].text != "(") || tokens[i].text == ";"
-		if end || tokens[i].text == "," {
-			cols := s.projection(tokens[start:i])
-			if cols == nil {
-				s.outputKnown = false
-			}
-			s.output = append(s.output, cols...)
-			if len(s.output) >= completionLimit {
-				s.output = s.output[:completionLimit]
-				break
-			}
-			start = i + 1
-		}
-		if end {
+		s.output = append(s.output, cols...)
+		if len(s.output) >= completionLimit {
+			s.output = s.output[:completionLimit]
 			break
 		}
 	}

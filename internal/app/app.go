@@ -108,6 +108,8 @@ type App struct {
 	filesDrawer                                  bool
 	hideSearch                                   bool
 	themeMode, selectedTree                      string
+	revealExplorerRow                            string
+	pendingSQLDefinition                         *pendingSQLDefinition
 	sessionContext                               context.Context
 	sessionCancel                                context.CancelFunc
 }
