@@ -26,6 +26,51 @@ func completionsAt(sql string, engine database.Engine, schemas []database.Schema
 	return sqlCompletions(sqlCompletionContext(sql, offset, engine), engine, schemas, metadata)
 }
 
+func TestBigQueryFunctionCatalogEditorCoverage(t *testing.T) {
+	for _, name := range bigQueryFunctionNames {
+		label := name
+		if _, member, qualified := strings.Cut(name, "."); qualified {
+			label = member
+		}
+		prefix, suffix := "SELECT ", "()"
+		if sqlFunctionCatalog[sqlDialectBigQuery][name].subscript {
+			prefix, suffix = "SELECT items[", "(0)]"
+		}
+		items, _ := completionsAt(prefix+strings.ToLower(name)+"|", database.BigQuery, nil, nil)
+		found := false
+		for _, item := range items {
+			if item.Label == label && item.Kind == editor.CompletionFunction && item.Insert == label {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing function completion for %s", name)
+		}
+		sql := prefix + strings.ToLower(name) + suffix
+		hover := sqlHoverAt(sql, len(prefix), database.BigQuery, false, nil, nil)
+		if hover == nil || !strings.HasPrefix(hover.text, name+"(") {
+			t.Errorf("%s hover = %+v", name, hover)
+		}
+	}
+	items, _ := completionsAt("SELECT items[SAFE_OFF|]", database.BigQuery, nil, nil)
+	if item := findCompletion(items, "SAFE_OFFSET"); item == nil || item.Detail != "SAFE_OFFSET(index)" {
+		t.Errorf("SAFE_OFFSET completion = %+v", item)
+	}
+	items, _ = completionsAt("SELECT SAFE_OFF|", database.BigQuery, nil, nil)
+	if item := findCompletion(items, "SAFE_OFFSET"); item != nil {
+		t.Errorf("SAFE_OFFSET completion outside a subscript = %+v", item)
+	}
+	items, _ = completionsAt("SELECT * FROM ML.Pre|", database.BigQuery, nil, nil)
+	if item := findCompletion(items, "PREDICT"); item == nil || !strings.HasPrefix(item.Detail, "ML.PREDICT(") {
+		t.Errorf("table function completion = %+v", item)
+	}
+	sql := "SELECT NET.IP_TRUNC(ip, 24)"
+	if hover := sqlHoverAt(sql, len("SELECT NET.IP_"), database.BigQuery, false, nil, nil); hover == nil || hover.start != len("SELECT ") {
+		t.Errorf("qualified member hover = %+v", hover)
+	}
+}
+
 func findCompletion(items []editor.Completion, label string) *editor.Completion {
 	for i := range items {
 		if items[i].Label == label {
@@ -334,6 +379,46 @@ func TestSQLCompletionStaleRequests(t *testing.T) {
 	a.addQuery("other")
 	if a.completionCurrent(tab, r, id) {
 		t.Fatal("accepted inactive tab")
+	}
+}
+
+func TestSQLSplitLineNativeEditor(t *testing.T) {
+	a := &App{}
+	a.addQuery("")
+	tab := a.currentEditor()
+	v := ui.NewTester(func(c *ui.Context) { a.sqlEditor(c) }, 800, 400)
+	if err := v.Click("SQL query editor"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"    SELECT a,| \t b", "    SELECT a,\n      |b"},
+		{"    SELECT a,|b", "    SELECT a,\n      |b"},
+		{"SELECT|", "SELECT\n  |"},
+		{"SELECT a| FROM t", "SELECT a\n|FROM t"},
+		{"    SELECT a|", "    SELECT a\n    |"},
+		{"    SELECT (|  )", "    SELECT (\n      |\n    )"},
+	} {
+		input := strings.Replace(tc.input, "|", "", 1)
+		offset := strings.IndexByte(tc.input, '|')
+		tab.state.Buffer.Reset(input)
+		tab.state.Select(offset, offset)
+		v.Key(0, ui.KeyEnter)
+		want := strings.Replace(tc.want, "|", "", 1)
+		caret := strings.IndexByte(tc.want, '|')
+		if got := tab.state.Buffer.String(); got != want || tab.state.Cursor() != caret {
+			t.Fatalf("split %q = %q at %d, want %q at %d", tc.input, got, tab.state.Cursor(), want, caret)
+		}
+		tab.state.Run(editor.Undo)
+		if got := tab.state.Buffer.String(); got != input || tab.state.Cursor() != offset {
+			t.Fatalf("undo = %q at %d, want %q at %d", got, tab.state.Cursor(), input, offset)
+		}
+	}
+	tab.state.Buffer.Reset("sel  name")
+	tab.state.Select(3, 3)
+	tab.state.ShowCompletions(0, []editor.Completion{{Label: "SELECT"}})
+	v.Key(0, ui.KeyEnter)
+	if got := tab.state.Buffer.String(); got != "SELECT  name" {
+		t.Fatalf("completion at a split position inserted %q", got)
 	}
 }
 

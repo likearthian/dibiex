@@ -10,6 +10,16 @@ import (
 
 const sidePanelGap float32 = 8
 
+func indentWidthLabel(size int, tabs bool) string {
+	if tabs {
+		return fmt.Sprintf("%d-column tabs", size)
+	}
+	if size == 1 {
+		return "1 space"
+	}
+	return fmt.Sprintf("%d spaces", size)
+}
+
 func (a *App) view(c *ui.Context) {
 	if a.connectionWorkspace != nil {
 		if recovery := a.connectionWorkspace.recovery; recovery != nil && recovery.loading {
@@ -104,7 +114,32 @@ func (a *App) workspaceView(c *ui.Context) {
 			ui.Text(c, a.status).SingleLine().MaxWidth(180).MinWidth(0).FontSize(11).TextColor(k.muted).Tooltip(a.status)
 			ui.Text(c, a.engineLabel()).FontSize(11).TextColor(k.muted)
 			ui.Text(c, "UTF-8").FontSize(11).TextColor(k.muted)
-			ui.Text(c, "4 spaces").FontSize(11).TextColor(k.muted)
+			if tab := a.currentEditor(); tab != nil && tab.tableView == nil {
+				size, tabs := sqlIndentSettings(&tab.state)
+				label := indentWidthLabel(size, tabs)
+				settings := &a.ensureWorkspace().resultSettings
+				tooltip := "Change SQL editor indentation width"
+				if settings.error != "" {
+					tooltip = settings.error + " " + tooltip
+				}
+				button := ui.ButtonBase(c.Key("sql-indent-size")).Label(label).Padding(3, 5).Radius(4).
+					Disabled(settings.loading || settings.saving).Tooltip(tooltip)
+				if button.Hovered() || button.Focused() {
+					button.Background(k.border)
+				}
+				button.Children(func() { ui.Text(c, label).FontSize(11).TextColor(k.muted) })
+				button.PopoverMenuButton(func(m *ui.Menu) {
+					for width := 1; width <= maxEditorIndentSize; width++ {
+						option := indentWidthLabel(width, tabs)
+						if m.Item(option).Radio(width == size).Chosen() && width != size {
+							prefs := settings.current
+							prefs.EditorIndentSize = width
+							a.saveResultSettings(settings, prefs)
+							return
+						}
+					}
+				})
+			}
 		})
 	})
 	a.queryNameModal(c, k)
@@ -237,6 +272,9 @@ func (a *App) queryPane(c *ui.Context, k palette) {
 			if toolbarAction(c, k, "save", "Save query", k.muted).Disabled(a.ensureWorkspace().queryStoreBusy).Clicked() {
 				a.saveQueryDialog(tab)
 			}
+			if toolbarAction(c, k, "format-sql", "Format SQL", k.muted).Tooltip("Format SQL · Reindent the current draft").Clicked() {
+				a.formatSQL(tab)
+			}
 			toolbarDivider(c, k)
 			if a.client.SupportsPostgreSQLTools() {
 				ui.Checkbox(c, &tab.cursorFetch, "Cursor fetch").Disabled(a.queryBusy()).Tooltip("Fetch SELECT results in batches of 1,000 using a read-only transaction. Finish your editor transaction first. The cursor closes after 1 idle minute or on rerun.")
@@ -248,7 +286,7 @@ func (a *App) queryPane(c *ui.Context, k palette) {
 				a.openQueryExport()
 			}
 			if a.client.Engine() == database.BigQuery {
-				if toolbarAction(c, k, "explain", "Estimate query", k.muted).Disabled(a.queryBusy()).Tooltip("Estimate query · Validate and estimate bytes processed for the selection or active statement").Clicked() {
+				if toolbarAction(c, k, "estimate-query", "Estimate query", k.muted).Disabled(a.queryBusy()).Tooltip("Estimate query · Validate and estimate bytes processed for the selection or active statement").Clicked() {
 					a.runAction(a.querySQL(), false, "estimate")
 				}
 			} else if toolbarAction(c, k, "explain", "Explain", k.muted).Disabled(a.queryBusy() || a.client == nil).Tooltip("Explain · Query plan without executing the statement").Clicked() {

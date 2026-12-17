@@ -158,6 +158,55 @@ func (a *App) querySQL() string {
 	return sql[start:end]
 }
 
+func splitSQLLine(state *editor.State, engine database.Engine) bool {
+	selections := state.Selections()
+	if state.ReadOnly || len(selections) != 1 || selections[0].Anchor != selections[0].Head {
+		return false
+	}
+	buffer := state.Buffer
+	before := buffer.Snapshot()
+	offset := selections[0].Head
+	line := before.LineOf(offset)
+	suffix := before.Slice(offset, before.LineEnd(line))
+	firstText := strings.TrimLeft(suffix, " \t")
+	spaces := len(suffix) - len(firstText)
+	prefix := before.Slice(before.LineStart(line), offset)
+	leading := len(prefix) - len(strings.TrimLeft(prefix, " \t"))
+	clause := strings.TrimSpace(prefix)
+	keyword := strings.TrimSpace(sqlClause.FindString(clause))
+	continuesClause := firstText != "" && !sqlClause.MatchString(firstText) && !sqlSetOperator.MatchString(firstText)
+	extraIndent := keyword != "" && (keyword == clause || continuesClause || firstText == "" && strings.HasSuffix(clause, ","))
+	if extraIndent && offset <= completionSQLLimit {
+		_, blocked := completionTokens(before.Slice(0, offset), engine)
+		extraIndent = !blocked
+	} else {
+		extraIndent = false
+	}
+	trimSpaces := spaces > 0 && firstText != ""
+	if !trimSpaces && !extraIndent {
+		return false
+	}
+	// Let MyGo accept an open completion or insert its normal newline first.
+	// Remove the carried whitespace in the same undo step as the split.
+	buffer.Transact(func() {
+		state.Run(editor.Newline)
+		after := buffer.Snapshot()
+		caret := state.Cursor()
+		nextLine := after.LineOf(caret)
+		if nextLine <= line || offset >= after.Len() || after.Slice(offset, offset+1) != "\n" {
+			return
+		}
+		if trimSpaces {
+			start := offset + after.Len() - before.Len()
+			buffer.Edit(editor.Edit{Start: start, End: start + spaces})
+		}
+		if extraIndent && after.Slice(after.LineStart(nextLine), caret) == prefix[:leading] {
+			state.Insert(sqlIndentUnit(state))
+		}
+	})
+	return true
+}
+
 func (a *App) sqlEditor(c *ui.Context) {
 	t := a.currentEditor()
 	if t == nil {
@@ -165,6 +214,7 @@ func (a *App) sqlEditor(c *ui.Context) {
 	}
 	k := paletteOf(c)
 	prefs := a.ensureWorkspace().resultSettings.current
+	t.state.TabSize = prefs.editorIndentSize()
 	t.state.Font.Family = typefaceOption(prefs.EditorFont)
 	t.state.Font.Size = prefs.editorFontSize()
 	t.state.Theme = editor.DefaultTheme(c.Theme())
@@ -243,6 +293,9 @@ func (a *App) sqlEditor(c *ui.Context) {
 			t.signatureDismissed = true
 		} else if ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown || ev.Kind == ui.InputPointerDown {
 			t.signatureDismissed = false
+		}
+		if ev.Kind == ui.InputKeyDown && ev.Key == ui.KeyEnter && ev.Mods&^ui.Shift == 0 {
+			return splitSQLLine(&t.state, engine)
 		}
 		return false
 	}

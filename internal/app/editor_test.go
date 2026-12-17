@@ -10,8 +10,25 @@ import (
 
 	"dibiex/internal/database"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func TestSQLFormatClauseIndentation(t *testing.T) {
+	sql := " SELECT\nname,\nCONCAT('a\n  FROM literal', name)\n  FROM (\n SELECT\nname\n FROM people\n )\n WHERE\nactive;\n SELECT 2;"
+	want := "SELECT\n  name,\n  CONCAT('a\n  FROM literal', name)\nFROM (\n  SELECT\n    name\n  FROM people\n)\nWHERE\n  active;\nSELECT 2;"
+	buffer := editor.NewBuffer(sql)
+	buffer.Edit(sqlIndentEdits(sql, "  ", database.BigQuery)...)
+	if got := buffer.String(); got != want {
+		t.Fatalf("formatted SQL:\n%s\nwant:\n%s", got, want)
+	}
+	if edits := sqlIndentEdits(want, "  ", database.BigQuery); len(edits) != 0 {
+		t.Fatalf("second format produced edits: %+v", edits)
+	}
+	if !buffer.Undo() || buffer.String() != sql {
+		t.Fatal("formatting did not undo in one step")
+	}
+}
 
 func TestStatementRange(t *testing.T) {
 	for _, tc := range []struct {

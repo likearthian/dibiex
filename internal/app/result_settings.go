@@ -17,6 +17,7 @@ import (
 type resultPreferences struct {
 	EditorFont       string `json:",omitempty"`
 	EditorFontSize   string `json:",omitempty"`
+	EditorIndentSize int    `json:",omitempty"`
 	CellFontSize     string `json:",omitempty"`
 	Density          string
 	Font             string
@@ -63,6 +64,15 @@ func (p resultPreferences) cellFontSizeOption() string {
 func (p resultPreferences) editorFontSize() float32 {
 	size, _ := strconv.Atoi(p.editorFontSizeOption())
 	return float32(size)
+}
+
+const maxEditorIndentSize = 8
+
+func (p resultPreferences) editorIndentSize() int {
+	if p.EditorIndentSize >= 1 && p.EditorIndentSize <= maxEditorIndentSize {
+		return p.EditorIndentSize
+	}
+	return 0
 }
 
 type resultSettings struct {
@@ -224,6 +234,7 @@ func (a *App) openResultSettings() {
 						label = "Saving…"
 					}
 					if ui.Button(c, label).Disabled(s.saving).Clicked() {
+						draft.EditorIndentSize = s.current.EditorIndentSize
 						a.saveResultSettings(s, draft)
 					}
 				})

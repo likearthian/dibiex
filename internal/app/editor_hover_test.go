@@ -141,6 +141,27 @@ func TestSQLHoverAt(t *testing.T) {
 	}
 }
 
+func TestBigQueryTableHoverQuotedPath(t *testing.T) {
+	table := database.Table{Project: "my-project", Schema: "analytics", Name: "events", Kind: "table"}
+	other := table
+	other.Project = "other-project"
+	schemas := []database.Schema{
+		{Project: table.Project, Name: table.Schema, Tables: []database.Table{table}},
+		{Project: other.Project, Name: other.Schema, Tables: []database.Table{other}},
+	}
+	metadata := map[string]database.TableMetadata{
+		table.ID(): {Columns: []database.Column{{Name: "event_id"}}},
+	}
+	for _, ref := range []string{"`my-project.analytics.events`", "`my-project`.analytics.events"} {
+		sql := "SELECT * FROM " + ref
+		offset := strings.Index(sql, "events")
+		got := sqlHoverAt(sql, offset, database.BigQuery, false, schemas, metadata)
+		if got == nil || got.text != "table analytics.events\n1 columns" || got.start > offset || got.end != len(sql) {
+			t.Fatalf("unexpected hover for %s: %+v", ref, got)
+		}
+	}
+}
+
 func TestSQLHoverNativeEditor(t *testing.T) {
 	a := &App{}
 	a.addQuery("SELECT COALESCE(NULL, 1)")

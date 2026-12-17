@@ -42,6 +42,7 @@ type sqlFunctionSignature struct {
 	description string
 	separator   string
 	variadic    bool
+	subscript   bool
 }
 
 func (s sqlFunctionSignature) label() string {
@@ -125,16 +126,36 @@ var sqlFunctionCatalog = func() map[sqlDialect]map[string]sqlFunctionSignature {
 			add("STRING_AGG", "expression|[delimiter]", "Concatenates non-NULL values; the default delimiter is a comma.")
 			add("ARRAY_AGG", "expression", "Collects input values into an array.")
 			add("REGEXP_CONTAINS", "value|regexp", "Tests whether a regular expression matches any part of the value.")
+			add("STRING", "json_or_timestamp|[time_zone]", "Converts a JSON string or formats a timestamp as SQL text. The optional time zone applies to timestamps.")
 			add("SAFE_CAST", "expression|type", "Converts a value, returning NULL for runtime conversion errors.")
 			safe := functions["SAFE_CAST"]
 			safe.separator = " AS "
 			functions["SAFE_CAST"] = safe
+			addBigQuerySignatures(func(name, params, description string) {
+				if _, exists := functions[name]; exists {
+					return
+				}
+				var list []string
+				if params != "" {
+					list = strings.Split(params, "\t")
+				}
+				functions[name] = sqlFunctionSignature{name: name, params: list, description: description}
+			})
+			// Position specifiers are documented under array subscript operators.
+			for name, description := range map[string]string{
+				"OFFSET":       "Uses a zero-based array index. An out-of-range index raises an error.",
+				"ORDINAL":      "Uses a one-based array index. An out-of-range index raises an error.",
+				"SAFE_OFFSET":  "Uses a zero-based array index. An out-of-range index returns NULL.",
+				"SAFE_ORDINAL": "Uses a one-based array index. An out-of-range index returns NULL.",
+			} {
+				functions[name] = sqlFunctionSignature{name: name, params: []string{"index"}, description: description, subscript: true}
+			}
 		}
 		if dialect == sqlDialectSparkSQL {
 			addSparkSQLSignatures(add, functions)
 		}
 		for name, signature := range functions {
-			if len(signature.params) > 0 && signature.params[len(signature.params)-1] == "..." {
+			if len(signature.params) > 0 && (signature.params[len(signature.params)-1] == "..." || signature.params[len(signature.params)-1] == "[...]") {
 				signature.variadic = true
 				functions[name] = signature
 			}
@@ -148,6 +169,27 @@ type sqlSignatureHelp struct {
 	signature sqlFunctionSignature
 	argument  int
 	parameter int
+}
+
+func startsArraySubscript(tokens []completionToken) bool {
+	return len(tokens) > 0 && tokens[len(tokens)-1].text == "["
+}
+
+// functionNameAt returns the name ending at index, including a GoogleSQL
+// built-in namespace when the reference has exactly two unquoted components.
+func functionNameAt(tokens []completionToken, index int, dialect sqlDialect) (string, int) {
+	if index < 0 || !tokens[index].identifier || tokens[index].quoted {
+		return "", index
+	}
+	name := strings.ToUpper(tokens[index].text)
+	if index < 2 || tokens[index-1].text != "." {
+		return name, index
+	}
+	if dialect != sqlDialectBigQuery || !tokens[index-2].identifier || tokens[index-2].quoted ||
+		index >= 3 && tokens[index-3].text == "." {
+		return "", index
+	}
+	return strings.ToUpper(tokens[index-2].text) + "." + name, index - 2
 }
 
 func functionArgumentHelp(sql string, offset int, engine database.Engine, adobe ...bool) *sqlSignatureHelp {
@@ -171,8 +213,12 @@ func functionArgumentHelp(sql string, offset int, engine database.Engine, adobe 
 		switch t.text {
 		case "(", "[":
 			name := ""
-			if t.text == "(" && i > 0 && tokens[i-1].identifier && !tokens[i-1].quoted && (i < 2 || tokens[i-2].text != ".") {
-				name = strings.ToUpper(tokens[i-1].text)
+			if t.text == "(" {
+				var start int
+				name, start = functionNameAt(tokens, i-1, dialect)
+				if signature := sqlFunctionCatalog[dialect][name]; signature.subscript && !startsArraySubscript(tokens[:start]) {
+					name = ""
+				}
 			}
 			stack = append(stack, call{name: name, bracket: t.text})
 		case ")", "]":
@@ -198,6 +244,9 @@ func functionArgumentHelp(sql string, offset int, engine database.Engine, adobe 
 			return nil
 		}
 		argument := stack[i].argument
+		if dialect == sqlDialectBigQuery && argument == 0 && len(signature.params) == 0 {
+			return &sqlSignatureHelp{signature: signature, parameter: -1}
+		}
 		parameter := argument
 		if signature.variadic {
 			parameter = min(argument, len(signature.params)-1)
@@ -246,6 +295,12 @@ func functionHelpView(c *ui.Context, k palette, help *sqlSignatureHelp) {
 			}
 		}
 		ui.Text(c, ")").FontSize(11).TextColor(k.muted).Shrink(0)
-		ui.Text(c, fmt.Sprintf("Argument %d · %s", help.argument+1, s.description)).SingleLine().MinWidth(0).FontSize(11).TextColor(k.muted)
+		if help.parameter >= 0 {
+			label := fmt.Sprintf("Argument %d", help.argument+1)
+			if s.description != "" {
+				label += " · " + s.description
+			}
+			ui.Text(c, label).SingleLine().MinWidth(0).FontSize(11).TextColor(k.muted)
+		}
 	})
 }

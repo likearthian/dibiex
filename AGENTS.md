@@ -100,7 +100,8 @@ Keep one dedicated catalog connection. Stop/close cancel only their tab; disconn
 and shutdown cancel all tabs. Never return session-local settings or unfinished
 transactions to another tab. BigQuery jobs retain per-tab billing caps and cancellation.
 Services keeps Output first, then result tabs. Pinned results must survive later
-executions; reuse only an unpinned selected result. Retain pagination and row
+executions. Reuse the selected unpinned result, or the last unpinned result in
+the strip if the selected result is pinned. Retain pagination and row
 selection per result, bound history to 16 results per query tab, and never persist
 query output rows to disk. Completing a query must not overwrite a pinned result
 that the user selected while the query was running.

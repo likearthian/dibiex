@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -36,9 +38,25 @@ func completionWords(dialect sqlDialect) (string, string) {
 		functions += " IFNULL IF CONCAT CONCAT_WS GROUP_CONCAT DATE_FORMAT STR_TO_DATE NOW CURDATE JSON_EXTRACT JSON_UNQUOTE REGEXP_LIKE"
 	case sqlDialectBigQuery:
 		keywords += " QUALIFY STRUCT ARRAY OPTIONS CLUSTER PIVOT UNPIVOT SYSTEM_TIME"
-		functions += " SAFE_CAST IF IFNULL COUNTIF ARRAY_AGG STRING_AGG UNNEST FORMAT_DATE DATE_TRUNC TIMESTAMP_TRUNC REGEXP_CONTAINS TO_JSON_STRING"
+		functions = ""
 	}
 	return keywords, functions
+}
+
+var bigQueryFunctionNames = slices.Sorted(maps.Keys(sqlFunctionCatalog[sqlDialectBigQuery]))
+
+func bigQueryTableFunction(name string) bool {
+	if strings.HasPrefix(name, "ML.") || strings.HasPrefix(name, "AI.") {
+		// The model and AI families include both table and scalar forms.
+		// Offer the family after its namespace in a relation position.
+		return true
+	}
+	switch name {
+	case "APPENDS", "CHANGES", "EXTERNAL_OBJECT_TRANSFORM", "EXTERNAL_QUERY", "GAP_FILL",
+		"OBJ.LIST", "UNNEST", "VECTOR_INDEX.STATISTICS", "VECTOR_SEARCH":
+		return true
+	}
+	return false
 }
 
 type completionToken struct {
@@ -427,8 +445,28 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 		missing = inference.missing
 	}
 
+	qual := strings.Join(c.qualifier, ".")
+	if dialect == sqlDialectBigQuery && len(c.qualifier) <= 1 && !c.openBacktick {
+		for _, name := range bigQueryFunctionNames {
+			signature := sqlFunctionCatalog[dialect][name]
+			if signature.subscript && !startsArraySubscript(c.before) {
+				continue
+			}
+			if c.tables && !signature.subscript && !bigQueryTableFunction(name) {
+				continue
+			}
+			label := name
+			if qual != "" {
+				namespace, member, qualified := strings.Cut(name, ".")
+				if !qualified || !strings.EqualFold(namespace, qual) {
+					continue
+				}
+				label = member
+			}
+			add(label, label, signature.label(), editor.CompletionFunction)
+		}
+	}
 	for _, schema := range schemas {
-		qual := strings.Join(c.qualifier, ".")
 		schemaMatch := strings.EqualFold(qual, schema.Name) || strings.EqualFold(qual, schema.Project+"."+schema.Name)
 		if len(c.qualifier) == 0 || engine == database.BigQuery && strings.EqualFold(qual, schema.Project) {
 			add(schema.Name, completionIdentifier(schema.Name, engine), "schema / dataset", editor.CompletionModule)

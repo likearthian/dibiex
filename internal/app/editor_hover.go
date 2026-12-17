@@ -134,23 +134,44 @@ func sqlHoverAt(sql string, offset int, engine database.Engine, adobe bool, sche
 	start, end := lo+tok.start, lo+tok.end
 	dialect := sqlDialectFor(engine, adobe)
 
-	// 1. Function call: identifier followed by '(' (and not qualified by '.').
-	if !tok.quoted && idx+1 < len(tokens) && tokens[idx+1].text == "(" && (idx == 0 || tokens[idx-1].text != ".") {
-		upper := strings.ToUpper(tok.text)
-		if sig, ok := sqlFunctionCatalog[dialect][upper]; ok {
+	// A namespaced BigQuery call can be hovered on either identifier.
+	callEnd := idx
+	if dialect == sqlDialectBigQuery && idx+2 < len(tokens) && tokens[idx+1].text == "." {
+		callEnd = idx + 2
+	}
+	upper, callStart := functionNameAt(tokens, callEnd, dialect)
+	parenthesized := callEnd+1 < len(tokens) && tokens[callEnd+1].text == "("
+	bare := false
+	if dialect == sqlDialectBigQuery {
+		switch upper {
+		case "CURRENT_DATE", "CURRENT_DATETIME", "CURRENT_TIME", "CURRENT_TIMESTAMP":
+			bare = callEnd == idx
+		}
+	}
+	if upper != "" && callStart <= idx && (parenthesized || bare) {
+		start, end := lo+tokens[callStart].start, lo+tokens[callEnd].end
+		if sig, ok := sqlFunctionCatalog[dialect][upper]; ok && (!sig.subscript || startsArraySubscript(tokens[:callStart])) {
 			spans := functionHoverSpans(sig)
+			label := fmt.Sprintf("%s function", dialect)
+			if sig.subscript {
+				label = "BigQuery array subscript"
+			}
+			display := sig.label() + "\n" + label
+			if sig.description != "" {
+				display = fmt.Sprintf("%s\n%s\n(%s)", sig.label(), sig.description, label)
+			}
 			return &sqlHover{
 				start: start,
 				end:   end,
-				text:  fmt.Sprintf("%s\n%s\n(%s function)", sig.label(), sig.description, dialect),
+				text:  display,
 				spans: spans,
-				meta:  fmt.Sprintf("%s function", dialect),
+				meta:  label,
 				body:  sig.description,
 			}
 		}
 		_, funcs := completionWords(dialect)
 		label := fmt.Sprintf("%s function", dialect)
-		known := strings.Contains(" "+funcs+" ", " "+upper+" ")
+		known := dialect != sqlDialectBigQuery && strings.Contains(" "+funcs+" ", " "+upper+" ")
 		if dialect == sqlDialectSparkSQL {
 			// Adobe Query Service adds sessionization functions to Spark SQL.
 			switch upper {
@@ -229,6 +250,12 @@ func sqlHoverAt(sql string, offset int, engine database.Engine, adobe bool, sche
 
 	// 3. Schema / Table / View object match.
 	fullPath := append(append([]string(nil), qualifier...), tok.text)
+	if engine == database.BigQuery && tok.quoted && len(fullPath) == 1 {
+		// BigQuery also accepts the whole table path as one backtick token.
+		if path := strings.Split(tok.text, "."); len(path) == 2 || len(path) == 3 {
+			fullPath = path
+		}
+	}
 	if tbl, ok := findHoverTable(fullPath, schemas); ok {
 		return buildTableHover(start, end, tbl, metadata[tbl.ID()])
 	}
