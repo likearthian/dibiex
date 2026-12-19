@@ -11,6 +11,8 @@ import (
 	"github.com/apache/arrow/go/v15/parquet/schema"
 )
 
+var parquetCodecs = map[string]compress.Compression{"None": compress.Codecs.Uncompressed, "Snappy": compress.Codecs.Snappy, "GZIP": compress.Codecs.Gzip, "Zstandard": compress.Codecs.Zstd}
+
 func writeParquet(ctx context.Context, out io.Writer, d Data, o Options) (err error) {
 	// Arrow v15 panics when the initial magic-number write fails.
 	defer func() {
@@ -22,6 +24,9 @@ func writeParquet(ctx context.Context, out io.Writer, d Data, o Options) (err er
 			}
 		}
 	}()
+	if d.BigQuerySchema != nil {
+		return writeBigQueryParquet(ctx, out, d, o)
+	}
 	fields := make(schema.FieldList, len(d.Columns))
 	for i, name := range d.Columns {
 		fields[i], err = schema.NewPrimitiveNodeLogical(name, parquet.Repetitions.Required, schema.StringLogicalType{}, parquet.Types.ByteArray, -1, int32(i))
@@ -33,7 +38,7 @@ func writeParquet(ctx context.Context, out io.Writer, d Data, o Options) (err er
 	if err != nil {
 		return err
 	}
-	codec := map[string]compress.Compression{"None": compress.Codecs.Uncompressed, "Snappy": compress.Codecs.Snappy, "GZIP": compress.Codecs.Gzip, "Zstandard": compress.Codecs.Zstd}[o.Compression]
+	codec := parquetCodecs[o.Compression]
 	w := file.NewParquetWriter(out, root, file.WithWriterProps(parquet.NewWriterProperties(parquet.WithCompression(codec))))
 	defer func() {
 		closeErr := w.Close()

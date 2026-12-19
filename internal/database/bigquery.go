@@ -104,6 +104,10 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 		return out, fmt.Errorf("read BigQuery job: %w", err)
 	}
 	rows.PageInfo().MaxSize = MaxRows + 1
+	if cellBytes == MaxInteractiveCellBytes {
+		out.BigQuerySchema = rows.Schema
+	}
+	rawBytes := 0
 	for _, field := range rows.Schema {
 		if field.Type == bigquery.RecordFieldType && cellBytes == MaxInteractiveCellBytes {
 			if out.RecordFields == nil {
@@ -153,6 +157,15 @@ func (c *Client) queryBigQueryBounded(ctx context.Context, statement string, max
 		if totalBytes > resultBytes {
 			out.Truncated = true
 			return out, nil
+		}
+		if out.BigQuerySchema != nil {
+			size, sizeErr := BigQueryExportRowSize(values)
+			if sizeErr != nil || rawBytes+size > resultBytes {
+				out.BigQueryRows = append(out.BigQueryRows, nil)
+			} else {
+				rawBytes += size
+				out.BigQueryRows = append(out.BigQueryRows, values)
+			}
 		}
 		out.Rows = append(out.Rows, row)
 		out.Nulls = append(out.Nulls, nulls)

@@ -22,15 +22,17 @@ const MaxInteractiveCellBytes = 256 << 10
 const maxResultBytes = 8 << 20
 
 type Result struct {
-	Columns      []string
-	ColumnTypes  []string
-	RecordFields map[int][]ResultField
-	Rows         [][]string
-	Nulls        [][]bool // Tracks SQL NULL independently of the formatted cell text.
-	Elapsed      time.Duration
-	Truncated    bool
-	More         bool
-	RowsAffected int64
+	BigQuerySchema bigquery.Schema
+	BigQueryRows   [][]bigquery.Value
+	Columns        []string
+	ColumnTypes    []string
+	RecordFields   map[int][]ResultField
+	Rows           [][]string
+	Nulls          [][]bool // Tracks SQL NULL independently of the formatted cell text.
+	Elapsed        time.Duration
+	Truncated      bool
+	More           bool
+	RowsAffected   int64
 }
 
 func (r Result) IsNull(row, column int) bool {

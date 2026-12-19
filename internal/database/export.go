@@ -31,7 +31,19 @@ func (c *Client) StreamExportQuery(ctx context.Context, statement string, consum
 	}
 	defer session.Close()
 	if session.bq != nil {
-		return session.streamBigQueryExport(ctx, statement, consume)
+		return session.streamBigQueryExport(ctx, statement, func(schema bigquery.Schema, next func() ([]bigquery.Value, error)) error {
+			columns := make([]string, len(schema))
+			for i, field := range schema {
+				columns[i] = field.Name
+			}
+			return consume(columns, func() ([]string, error) {
+				values, err := next()
+				if err != nil {
+					return nil, err
+				}
+				return exportRow(values)
+			})
+		})
 	}
 	if session.Engine() == SQLite {
 		if _, err = session.session.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
@@ -86,7 +98,24 @@ func (c *Client) StreamExportQuery(ctx context.Context, statement string, consum
 	})
 }
 
-func (c *Client) streamBigQueryExport(ctx context.Context, statement string, consume func([]string, func() ([]string, error)) error) error {
+// StreamBigQueryExport provides the native query schema and values to typed exporters.
+func (c *Client) StreamBigQueryExport(ctx context.Context, statement string, consume func(bigquery.Schema, func() ([]bigquery.Value, error)) error) error {
+	if c.Engine() != BigQuery {
+		return errors.New("typed BigQuery export requires a BigQuery connection")
+	}
+	statement, err := exportStatement(statement, c.Engine())
+	if err != nil {
+		return err
+	}
+	session, err := c.NewQuerySession(ctx)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	return session.streamBigQueryExport(ctx, statement, consume)
+}
+
+func (c *Client) streamBigQueryExport(ctx context.Context, statement string, consume func(bigquery.Schema, func() ([]bigquery.Value, error)) error) error {
 	// Validate without executing, then run the original query so its result
 	// names and ORDER BY are retained. A WITH query can otherwise contain DML.
 	check := c.bigQueryQuery(statement)
@@ -122,11 +151,7 @@ func (c *Client) streamBigQueryExport(ctx context.Context, statement string, con
 		return err
 	}
 	rows.PageInfo().MaxSize = 1000
-	columns := make([]string, len(rows.Schema))
-	for i, f := range rows.Schema {
-		columns[i] = f.Name
-	}
-	err = consume(columns, func() ([]string, error) {
+	err = consume(rows.Schema, func() ([]bigquery.Value, error) {
 		if e := ctx.Err(); e != nil {
 			return nil, e
 		}
@@ -137,20 +162,16 @@ func (c *Client) streamBigQueryExport(ctx context.Context, statement string, con
 			}
 			return nil, e
 		}
-		cells := make([]any, len(values))
-		for i, v := range values {
-			cells[i] = v
-		}
-		return exportRow(cells)
+		return values, nil
 	})
 	return err
 }
 
-func exportRow(values []any) ([]string, error) {
+func exportRow[V any](values []V) ([]string, error) {
 	row := make([]string, len(values))
 	size := 0
 	for i, v := range values {
-		switch x := v.(type) {
+		switch x := any(v).(type) {
 		case string:
 			if len(x) > ExportCellBytes {
 				return nil, errors.New("export cell exceeds 16 MiB")

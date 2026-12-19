@@ -11,13 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"cloud.google.com/go/bigquery"
 )
 
 type Data struct {
-	Columns []string
-	Rows    [][]string
-	SQL     string
-	Next    func() ([]string, error) `json:"-"`
+	BigQuerySchema bigquery.Schema                  `json:"-"`
+	BigQueryRows   [][]bigquery.Value               `json:"-"`
+	NextBigQuery   func() ([]bigquery.Value, error) `json:"-"`
+	Columns        []string
+	Rows           [][]string
+	SQL            string
+	Next           func() ([]string, error) `json:"-"`
 }
 
 func (d Data) eachRow(visit func([]string) error) error {

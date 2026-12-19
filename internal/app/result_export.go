@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/bigquery"
 	"dibiex/internal/database"
 	"dibiex/internal/resultexport"
 	"github.com/egoist/mygo"
@@ -87,6 +88,9 @@ func (a *App) openResultExport(snapshot *queryResultTab, rows, columns []int) {
 	}
 	for _, col := range columns {
 		f.data.Columns = append(f.data.Columns, a.result.Columns[col])
+		if a.result.BigQuerySchema != nil {
+			f.data.BigQuerySchema = append(f.data.BigQuerySchema, a.result.BigQuerySchema[col])
+		}
 	}
 	for _, index := range rows {
 		row := make([]string, len(columns))
@@ -94,6 +98,13 @@ func (a *App) openResultExport(snapshot *queryResultTab, rows, columns []int) {
 			row[j] = a.result.Rows[index][col]
 		}
 		f.data.Rows = append(f.data.Rows, row)
+		if f.data.BigQuerySchema != nil {
+			var typed []bigquery.Value
+			if index < len(a.result.BigQueryRows) && a.result.BigQueryRows[index] != nil {
+				typed = projectExportRow(a.result.BigQueryRows[index], columns)
+			}
+			f.data.BigQueryRows = append(f.data.BigQueryRows, typed)
+		}
 	}
 	if f.data.Rows == nil {
 		f.data.Rows = [][]string{}
@@ -112,6 +123,7 @@ func streamResultExport(ctx context.Context, client *database.Client, source res
 		}
 		d := source
 		d.Rows = nil
+		d.BigQuerySchema, d.BigQueryRows = nil, nil
 		// Direct execution discovers columns in the same query it exports.
 		if sourceColumns == nil {
 			d.Columns = append([]string(nil), actual...)
@@ -129,26 +141,92 @@ func streamResultExport(ctx context.Context, client *database.Client, source res
 				if err != nil {
 					return nil, err
 				}
-				match := needle == ""
-				for j, cell := range row {
-					if (scopeErr != nil || j == column) && strings.Contains(strings.ToLower(cell), needle) {
-						match = true
-						break
-					}
-				}
-				if !match {
+				if !matchesExportFilter(row, needle, column, scopeErr == nil) {
 					continue
 				}
-				projected := make([]string, len(columns))
-				for j, col := range columns {
-					projected[j] = row[col]
-				}
+				projected := projectExportRow(row, columns)
 				count++
 				if progress != nil && time.Since(lastProgress) >= 250*time.Millisecond {
 					progress(count)
 					lastProgress = time.Now()
 				}
 				return projected, nil
+			}
+		}
+		return write(d)
+	})
+	return count, err
+}
+
+func projectExportRow[T any](row []T, columns []int) []T {
+	projected := make([]T, len(columns))
+	for i, column := range columns {
+		projected[i] = row[column]
+	}
+	return projected
+}
+
+func matchesExportFilter(row []string, needle string, column int, scoped bool) bool {
+	if needle == "" {
+		return true
+	}
+	for i, cell := range row {
+		if (!scoped || i == column) && strings.Contains(strings.ToLower(cell), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func streamBigQueryParquet(ctx context.Context, client *database.Client, source resultexport.Data, sourceColumns []string, columns []int, filter, scope string, write func(resultexport.Data) error, progress func(int64)) (int64, error) {
+	var count int64
+	err := client.StreamBigQueryExport(ctx, source.SQL, func(schema bigquery.Schema, next func() ([]bigquery.Value, error)) error {
+		actual := make([]string, len(schema))
+		for i, field := range schema {
+			actual[i] = field.Name
+		}
+		if sourceColumns != nil && !slices.Equal(actual, sourceColumns) {
+			return errors.New("Query columns changed since this result was loaded. Run the query again before exporting.")
+		}
+		d := resultexport.Data{SQL: source.SQL, Columns: source.Columns}
+		if sourceColumns == nil {
+			d.Columns = actual
+			columns = make([]int, len(actual))
+			for i := range columns {
+				columns[i] = i
+			}
+		}
+		d.BigQuerySchema = projectExportRow([]*bigquery.FieldSchema(schema), columns)
+		needle := strings.ToLower(filter)
+		column, scopeErr := strconv.Atoi(scope)
+		lastProgress := time.Now()
+		d.NextBigQuery = func() ([]bigquery.Value, error) {
+			for {
+				row, err := next()
+				if err != nil {
+					return nil, err
+				}
+				if len(row) != len(schema) {
+					return nil, errors.New("BigQuery row does not match its schema.")
+				}
+				if needle != "" {
+					if _, err := database.BigQueryExportRowSize(row); err != nil {
+						return nil, err
+					}
+					cells, err := database.BigQueryExportRowText(row)
+					if err != nil {
+						return nil, err
+					}
+					if !matchesExportFilter(cells, needle, column, scopeErr == nil) {
+						continue
+					}
+				}
+				count++
+				if progress != nil && time.Since(lastProgress) >= 250*time.Millisecond {
+					progress(count)
+					lastProgress = time.Now()
+				}
+				return projectExportRow(row, columns), nil
 			}
 		}
 		return write(d)
@@ -374,7 +452,11 @@ func (a *App) startResultExport(f *resultExportForm, clipboard bool) {
 		} else if allRows {
 			err = resultexport.SaveGenerated(ctx, path, replace, func(target io.Writer) error {
 				var streamErr error
-				count, streamErr = streamResultExport(ctx, client, d, sourceColumns, columns, filter, scope, func(stream resultexport.Data) error {
+				stream := streamResultExport
+				if options.Format == "Parquet" && client != nil && client.Engine() == database.BigQuery {
+					stream = streamBigQueryParquet
+				}
+				count, streamErr = stream(ctx, client, d, sourceColumns, columns, filter, scope, func(stream resultexport.Data) error {
 					win.Update(func() {
 						if !a.closed && a.resultExport == f && f.busy {
 							f.status = "Writing file…"
@@ -408,10 +490,10 @@ func (a *App) startResultExport(f *resultExportForm, clipboard bool) {
 			if clipboard {
 				mygo.Clipboard.WriteText(out.String())
 				f.status = fmt.Sprintf("Copied %d rows to clipboard.", len(d.Rows))
-			} else {
-				f.exportedPath = path
-				f.status = fmt.Sprintf("Exported %d rows to %s", count, filepath.Base(path))
+				return
 			}
+			f.exportedPath = path
+			f.status = fmt.Sprintf("Exported %d rows.", count)
 		})
 	}()
 }
@@ -443,6 +525,9 @@ func (a *App) showExportWindow(f *resultExportForm) {
 		ui.Column(c).Fill().Background(k.panel).Label(f.title() + " dialog").Children(func() {
 			a.resultExportView(c, k, f, width)
 		})
+		if f.exportedPath != "" {
+			a.exportCompleteDialog(c, k, f)
+		}
 	})
 	f.window.OnClose(func(e *mygo.CloseEvent) {
 		if f.busy {
@@ -473,6 +558,10 @@ func (a *App) resultExportDialog(c *ui.Context, k palette) {
 	if a.win != nil || !a.showResultExport || f == nil {
 		return
 	}
+	if f.exportedPath != "" {
+		a.exportCompleteDialog(c, k, f)
+		return
+	}
 	width, height := c.Size()
 	open := true
 	ui.DialogBase(c.Key("result-export-dialog"), &open, func(back, panel ui.Element) {
@@ -483,6 +572,30 @@ func (a *App) resultExportDialog(c *ui.Context, k palette) {
 		})
 	})
 	if !open && !f.busy {
+		a.closeExportWindow(f)
+	}
+}
+
+func (a *App) exportCompleteDialog(c *ui.Context, k palette, f *resultExportForm) {
+	width, _ := c.Size()
+	open := true
+	ui.DialogBase(c.Key("export-complete-dialog"), &open, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, .4))
+		panel.Width(min(float32(440), width-32)).Padding(18).Gap(12).Radius(10).
+			Background(k.panel).Border(1, k.border).Label("Export complete dialog").Children(func() {
+			ui.Text(c, "Export complete").FontSize(16).FontWeight(600).TextColor(k.text)
+			ui.Text(c, f.status).FontSize(13).TextColor(k.text)
+			ui.Text(c, f.exportedPath).FillWidth().Padding(8).Radius(5).
+				Background(k.editor).FontSize(12).TextColor(k.muted)
+			ui.Row(c).FillWidth().Children(func() {
+				ui.Spacer(c)
+				if ui.PrimaryButton(c, "Done").Clicked() {
+					open = false
+				}
+			})
+		})
+	})
+	if !open {
 		a.closeExportWindow(f)
 	}
 }
@@ -616,13 +729,6 @@ func (a *App) resultExportView(c *ui.Context, k palette, f *resultExportForm, wi
 			}
 		})
 		ui.Row(c).FillWidth().Gap(8).Children(func() {
-			if f.exportedPath != "" {
-				if ui.Button(c, "Open folder").Clicked() {
-					if err := mygo.Shell.OpenPath(filepath.Dir(f.exportedPath)); err != nil {
-						f.errorText = "Could not open the export folder: " + err.Error()
-					}
-				}
-			}
 			ui.Spacer(c)
 			label := "Close"
 			if f.busy {
