@@ -183,6 +183,9 @@ func removeBigQueryProjectKeys[V any](values map[string]V, project string) {
 }
 
 func (a *App) pruneBigQueryProject(project string) {
+	if owner, _, _ := strings.Cut(a.explorerSearch.schemaID, "\x00"); owner == project {
+		a.clearSchemaSearch()
+	}
 	a.schemas = slices.DeleteFunc(slices.Clone(a.schemas), func(s database.Schema) bool { return s.Project == project })
 	for _, tab := range a.tabs {
 		tab.querySchemas = slices.DeleteFunc(slices.Clone(tab.querySchemas), func(s database.Schema) bool { return s.Project == project })
@@ -314,6 +317,10 @@ func (a *App) refreshBigQueryProject(project string) {
 						delete(a.metadata, table.ID())
 					}
 				}
+			}
+			removeBigQueryProjectKeys(a.schemaLoading, project)
+			if owner, _, _ := strings.Cut(a.explorerSearch.schemaID, "\x00"); owner == project {
+				a.clearSchemaSearch()
 			}
 			a.applyCatalog(append(all, schemas...), false)
 			a.status = "Project refreshed · " + project

@@ -8,6 +8,7 @@ import (
 
 	"dibiex/internal/database"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
 func TestSQLDefinitionAt(t *testing.T) {
@@ -159,5 +160,66 @@ func TestSQLAliasDefinitionAndHover(t *testing.T) {
 		if target, ok := sqlDefinitionAt(strings.Replace(query, "|", "", 1), offset, database.BigQuery, false, nil); ok {
 			t.Fatalf("unexpected alias definition in %q: %+v", query, target)
 		}
+	}
+}
+
+func TestBigQueryDefinitionOutsideDatasetPreview(t *testing.T) {
+	schema := largeExplorerSchema("warehouse", "raw", explorerObjectLimit)
+	schema.Partial = true
+	a := &App{
+		connection: "Warehouse", explorerWidth: 360, hideExplorer: true,
+		explorerCatalog: database.ExplorerCatalog{Engine: database.BigQuery},
+	}
+	a.applyCatalog([]database.Schema{schema}, true)
+	for _, path := range []string{"raw.events", "`warehouse.raw.events`", "events"} {
+		sql := "SELECT * FROM " + path
+		target, ok := sqlDefinitionAt(sql, strings.Index(sql, "events"), database.BigQuery, false, a.schemas, schema)
+		if !ok || target.lookup.Project != "warehouse" || target.lookup.Label() != "raw.events" || target.table.Name != "" {
+			t.Fatalf("definition for %q: %+v, %v", path, target, ok)
+		}
+	}
+
+	sql := "SELECT * FROM `warehouse.raw.events`"
+	a.addQuery(sql)
+	tab := a.currentEditor()
+	tab.engine = database.BigQuery
+	table := database.Table{Project: "warehouse", Schema: "raw", Name: "events"}
+	a.metadata = map[string]database.TableMetadata{table.ID(): {Kind: "Views", Columns: []database.Column{{Name: "event_id"}}}}
+	tab.state.OnHover = func(r editor.HoverRequest) { a.hoverSQL(tab, r) }
+	tab.state.OnDefinition = func(offset int) { a.goToSQLDefinition(tab, offset) }
+	v := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).FillWidth().FillHeight().Children(func() {
+			if !a.hideExplorer {
+				a.sidebar(c, paletteOf(c))
+			}
+			editor.View(c.Key("test-editor"), &tab.state).Grow(1).FillHeight()
+		})
+	}, 1180, 780)
+	r, ok := v.Find("SQL query editor")
+	if !ok {
+		t.Fatal("missing SQL editor")
+	}
+	y := r.Y + 10
+	var x float32
+	for pos := r.X + 70; pos < r.X+300; pos += 15 {
+		v.Move(pos, y)
+		v.Advance(time.Second)
+		if v.HasText("raw.events") && v.HasText("1 columns") {
+			x = pos
+			break
+		}
+	}
+	if x == 0 {
+		t.Fatalf("missing table tooltip for an object outside the preview: %v", v.Texts())
+	}
+	v.ClickAtWith(ui.Cmd, x, y)
+	if a.hideExplorer || a.selectedTree != "table:"+table.ID() || a.inspectorTable.Kind != "Views" {
+		t.Fatalf("Ctrl+Click did not select the view: %q %+v", a.selectedTree, a.inspectorTable)
+	}
+	if _, ok := v.Find("Inspect table raw.events"); !ok {
+		t.Fatal("selected view outside the preview is missing from the explorer")
+	}
+	if !v.HasText("Search for more\u2026") || v.HasText("Previous") || v.HasText("Next") {
+		t.Fatal("expected dataset search instead of a pager")
 	}
 }

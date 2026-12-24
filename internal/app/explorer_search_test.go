@@ -64,6 +64,14 @@ func TestExplorerLargeBranchScopedSearch(t *testing.T) {
 		t.Fatal("the 101st table must not be built")
 	}
 	v.Scroll(180, 600, 0, 10000)
+	link, found := v.Find("Search for more in public Tables")
+	if !found {
+		t.Fatal("missing Search for more link")
+	}
+	v.Move(link.X+8, link.Y+link.H/2)
+	if v.Cursor() != ui.CursorPointer {
+		t.Fatal("Search for more link does not show a pointer cursor")
+	}
 	if err := v.Click("Search for more in public Tables"); err != nil {
 		t.Fatal(err)
 	}

@@ -47,6 +47,31 @@ func (a *App) hoverSQL(t *queryTab, r editor.HoverRequest) (sqlDefinitionTarget,
 	adobe := a.client != nil && a.client.Settings().IsAdobeQueryService()
 	hover := sqlHoverAt(t.state.Buffer.String(), r.Offset, engine, adobe, a.schemas, a.metadata)
 	target, ok := a.editorDefinitionAt(t, r.Offset)
+	if ok && target.lookup.Name != "" {
+		id := target.lookup.ID()
+		if target.table.Name == "" && a.metadataErrors[id] == "" && len(a.metadataLoading) < 4 {
+			a.loadTableMetadata(target.lookup)
+		}
+		t.state.ShowHover(target.start, target.end, "", func(c *ui.Context) {
+			if meta, found := a.metadata[id]; found {
+				table := bigQueryLookupTable(target.lookup, meta)
+				card := buildTableHover(target.start, target.end, table, meta)
+				card.definition = definitionHint(sqlDefinitionTarget{offset: -1, table: table})
+				hoverCardView(c, card)
+				return
+			}
+			body := "Loading table metadata…"
+			if a.metadataErrors[id] != "" {
+				body = "Table metadata unavailable"
+			} else if !a.metadataLoading[id] {
+				body = ""
+			}
+			hoverCardView(c, &sqlHover{
+				spans: []sqlHoverSpan{{hoverSpanIdent, target.lookup.Label()}}, body: body, definition: definitionHint(target),
+			})
+		})
+		return target, true
+	}
 	if ok {
 		if hover == nil {
 			hover = &sqlHover{}

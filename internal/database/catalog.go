@@ -16,6 +16,7 @@ type Schema struct {
 	Loaded        bool
 	FetchedAt     time.Time
 	FromCache     bool `json:"-"`
+	Partial       bool `json:"-"` // The explorer holds a preview rather than the full dataset.
 }
 
 func (s Schema) ID() string { return s.Project + "\x00" + s.Name }

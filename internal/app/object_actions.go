@@ -194,6 +194,7 @@ func (a *App) tableMenu(c *ui.Context, m *ui.Menu, t database.Table) {
 
 func (a *App) invalidateMetadata() {
 	a.metadataVersion++
+	a.pendingSQLDefinition = nil
 	a.explorerLoading = false
 	a.metadata, a.metadataErrors, a.metadataLoading = nil, nil, nil
 	a.tableSectionLoading, a.tableSectionErrors = nil, nil

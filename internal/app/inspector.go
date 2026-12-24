@@ -116,6 +116,7 @@ func (a *App) loadTableMetadata(t database.Table, force ...bool) {
 					}
 				}
 			}
+			a.finishSQLTableLookup(t.ID(), err)
 		})
 	}()
 }
@@ -251,7 +252,13 @@ func (a *App) inspector(c *ui.Context, k palette) {
 				if a.inspectorProperties {
 					a.propertyTree(c, k, m.Properties, "inspector:"+id, 0, 0)
 				} else if a.inspectorDDL {
-					inspectorCode(c, k, "DDL", m.DDL)
+					inspectorCode(c, k, "DDL", m.DDL, func(err error) {
+						toast := ui.Toast{Title: "DDL copied to clipboard", Type: "success", Timeout: 3 * time.Second}
+						if err != nil {
+							toast.Title, toast.Type = "Could not copy DDL", "error"
+						}
+						a.pendingToasts = append(a.pendingToasts, toast)
+					})
 				} else {
 					a.columnTree(c, k, m.Columns, "inspector:"+id, "", 0, 0, a.inspectorTable)
 					for _, group := range []struct {

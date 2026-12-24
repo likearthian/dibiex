@@ -10,14 +10,15 @@ const inferenceDepthLimit = 16
 const inferenceScopeLimit = 128
 
 type sqlInference struct {
-	engine        database.Engine
-	adobe         bool
-	schemas       []database.Schema
-	metadata      map[string]database.TableMetadata
-	missing       []database.Table
-	scopes        int
-	work          int
-	physicalCache map[string][]database.Column
+	engine         database.Engine
+	adobe          bool
+	schemas        []database.Schema
+	metadata       map[string]database.TableMetadata
+	defaultDataset database.Schema
+	missing        []database.Table
+	scopes         int
+	work           int
+	physicalCache  map[string][]database.Column
 }
 
 type inferredSource struct {
@@ -334,9 +335,21 @@ func (in *sqlInference) physical(path []string) []database.Column {
 		return cols
 	}
 	in.physicalCache[key] = nil
+	if in.engine == database.BigQuery {
+		path = bigQueryRelationPath(path, in.defaultDataset)
+	}
 	table, ok := in.table(path)
 	if !ok {
-		return nil
+		if in.engine != database.BigQuery {
+			return nil
+		}
+		schema := in.relationSchema(path)
+		if schema == nil || schema.Loaded && !schema.Partial {
+			return nil
+		}
+		// The path is a real relation reference in a known dataset. Verify
+		// it with the metadata worker before offering any columns.
+		table = database.Table{Project: schema.Project, Schema: schema.Name, Name: path[len(path)-1]}
 	}
 	if m, ok := in.metadata[table.ID()]; ok {
 		in.physicalCache[key] = m.Columns
@@ -351,6 +364,43 @@ func (in *sqlInference) physical(path []string) []database.Column {
 		in.missing = append(in.missing, table)
 	}
 	return nil
+}
+
+func bigQueryDefaultDataset(settings database.Config) database.Schema {
+	project := settings.DatasetProject
+	if project == "" {
+		project = settings.Project
+	}
+	return database.Schema{Project: project, Name: settings.Dataset}
+}
+
+func bigQueryRelationPath(path []string, defaultDataset database.Schema) []string {
+	if len(path) == 1 {
+		path = strings.Split(path[0], ".")
+		if len(path) == 1 && defaultDataset.Name != "" {
+			path = []string{defaultDataset.Project, defaultDataset.Name, path[0]}
+		}
+	}
+	return path
+}
+
+func (in *sqlInference) relationSchema(path []string) *database.Schema {
+	if len(path) < 2 || len(path) > 3 {
+		return nil
+	}
+	var match *database.Schema
+	for i := range in.schemas {
+		schema := &in.schemas[i]
+		if in.name(schema.Name) != in.name(path[len(path)-2]) ||
+			len(path) == 3 && in.name(schema.Project) != in.name(path[0]) {
+			continue
+		}
+		if match != nil {
+			return nil
+		}
+		match = schema
+	}
+	return match
 }
 
 func (in *sqlInference) table(path []string) (database.Table, bool) {
@@ -767,7 +817,7 @@ func (s *inferredScope) outputs() []database.Column {
 }
 
 func inferCompletionScope(c completionContext, engine database.Engine, schemas []database.Schema, metadata map[string]database.TableMetadata) (*inferredScope, *sqlInference) {
-	in := &sqlInference{engine: engine, adobe: c.adobe, schemas: schemas, metadata: metadata}
+	in := &sqlInference{engine: engine, adobe: c.adobe, schemas: schemas, metadata: metadata, defaultDataset: c.defaultDataset}
 	s := in.scope(c.statement, nil, nil, 0)
 	return s.active(c.caret), in
 }

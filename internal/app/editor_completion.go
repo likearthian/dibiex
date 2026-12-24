@@ -205,9 +205,12 @@ type completionContext struct {
 	before, statement []completionToken
 	blocked           bool
 	adobe             bool
+	defaultDataset    database.Schema
 }
 
 var bigQueryProjectPrefix = regexp.MustCompile("(?:`(?:[a-zA-Z][a-zA-Z0-9-]*)?|[a-zA-Z][a-zA-Z0-9-]*)$")
+
+var bigQueryQuotedTablePrefix = regexp.MustCompile("`[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)?\\.[a-zA-Z0-9_]*$")
 
 func sqlCompletionContext(sql string, offset int, engine database.Engine) completionContext {
 	c := completionContext{start: offset}
@@ -219,6 +222,21 @@ func sqlCompletionContext(sql string, offset int, engine database.Engine) comple
 	c.caret = offset - lo
 	c.before, c.blocked = completionTokens(sql[lo:offset], engine)
 	if engine == database.BigQuery {
+		if loc := bigQueryQuotedTablePrefix.FindStringIndex(sql[lo:offset]); loc != nil {
+			start := lo + loc[0]
+			before, blocked := completionTokens(sql[lo:start], engine)
+			if !blocked && len(before) > 0 {
+				last := before[len(before)-1]
+				if last.keyword("FROM") || last.keyword("JOIN") || last.keyword("UPDATE") || last.keyword("INTO") || last.text == "," {
+					parts := strings.Split(sql[start+1:offset], ".")
+					c.start, c.prefix, c.qualifier = start, parts[len(parts)-1], parts[:len(parts)-1]
+					c.before, c.tables, c.openBacktick = before, true, true
+					c.statement, _ = completionTokens(sql[lo:hi], engine)
+					c.blocked = len(c.statement) > 32768
+					return c
+				}
+			}
+		}
 		if loc := bigQueryProjectPrefix.FindStringIndex(sql[lo:offset]); loc != nil {
 			start := lo + loc[0]
 			if start > lo && unicode.IsSpace(rune(sql[start-1])) && strings.ContainsAny(sql[start:offset], "`-") {
@@ -374,6 +392,9 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 				return
 			}
 			item.FilterText = "`" + label
+			if len(c.qualifier) > 0 {
+				item.FilterText = insert
+			}
 		}
 		items = append(items, item)
 	}
@@ -478,13 +499,20 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 	for _, schema := range schemas {
 		schemaMatch := strings.EqualFold(qual, schema.Name) || strings.EqualFold(qual, schema.Project+"."+schema.Name)
 		if len(c.qualifier) == 0 || engine == database.BigQuery && strings.EqualFold(qual, schema.Project) {
-			add(schema.Name, completionIdentifier(schema.Name, engine), "schema / dataset", editor.CompletionModule)
+			insert := completionIdentifier(schema.Name, engine)
+			if c.openBacktick && len(c.qualifier) > 0 {
+				insert = database.QuoteIdentifierFor(engine, qual+"."+schema.Name)
+			}
+			add(schema.Name, insert, "schema / dataset", editor.CompletionModule)
 		}
 		for _, table := range schema.Tables {
 			if len(c.qualifier) == 0 || schemaMatch {
 				insert := completionTableReference(table, engine)
 				if schemaMatch {
 					insert = completionIdentifier(table.Name, engine)
+					if c.openBacktick {
+						insert = database.QuoteIdentifierFor(engine, qual+"."+table.Name)
+					}
 				}
 				add(table.Name, insert, table.Label()+" · "+table.Kind, editor.CompletionType)
 			}
@@ -510,6 +538,7 @@ func sqlCompletions(c completionContext, engine database.Engine, schemas []datab
 
 func (t *queryTab) cancelCompletion() {
 	t.completionID++
+	t.bigQueryCompletion = nil
 	if t.completionCancel != nil {
 		t.completionCancel()
 		t.completionCancel = nil
@@ -564,14 +593,29 @@ func (a *App) completeSQL(t *queryTab, r editor.CompletionRequest) {
 	}
 	input := t.state.Buffer.String()
 	c := sqlCompletionContext(input, r.Offset, engine)
-	c.adobe = a.client != nil && a.client.Settings().IsAdobeQueryService()
+	settings := a.client.Settings()
+	c.adobe = settings.IsAdobeQueryService()
+	if engine == database.BigQuery {
+		c.defaultDataset = bigQueryDefaultDataset(settings)
+	}
 	items, missing := sqlCompletions(c, engine, a.schemas, a.metadata, a.bigQueryProjects()...)
 	t.state.ShowCompletions(c.start, items)
 	if c.blocked || a.client == nil || a.win == nil {
 		return
 	}
+	if engine == database.BigQuery {
+		if schema := bigQueryCompletionSchema(c, a.schemas, settings); schema != nil {
+			a.completeBigQueryTables(t, r, input, c, *schema)
+			if c.prefix != "" {
+				return
+			}
+		}
+	}
 	// Only qualified, known datasets trigger lazy object discovery.
-	schema := completionMissingSchema(c, a.schemas)
+	var schema *database.Schema
+	if engine != database.BigQuery || len(missing) == 0 {
+		schema = completionMissingSchema(c, a.schemas)
+	}
 	if len(missing) == 0 && schema == nil {
 		return
 	}
@@ -672,7 +716,11 @@ func (a *App) refreshSQLCompletions(t *queryTab, input string, r editor.Completi
 	sql := t.state.Buffer.String()
 	old := sqlCompletionContext(input, r.Offset, engine)
 	next := sqlCompletionContext(sql, current.Offset, engine)
-	next.adobe = a.client != nil && a.client.Settings().IsAdobeQueryService()
+	settings := a.client.Settings()
+	next.adobe = settings.IsAdobeQueryService()
+	if engine == database.BigQuery {
+		next.defaultDataset = bigQueryDefaultDataset(settings)
+	}
 	if old.blocked || next.blocked || old.start != next.start || input[:old.start] != sql[:next.start] || input[r.Offset:] != sql[current.Offset:] {
 		return
 	}

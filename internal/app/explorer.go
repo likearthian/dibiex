@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ func (a *App) applyCatalog(schemas []database.Schema, reset bool) {
 		a.treeClosed = map[string]bool{}
 	}
 	if reset {
-		a.explorerSearch = explorerSchemaSearch{}
+		a.clearSchemaSearch()
 		a.searchDisclosure = explorerSearchDisclosure{}
 	}
 	a.schemaErrors = map[string]string{}
@@ -106,6 +107,10 @@ func (a *App) loadSchema(index int, force ...bool) {
 		} else {
 			tables, err = runner.SchemaTables(ctx, schema)
 		}
+		partial := errors.Is(err, database.ErrBigQueryDatasetTooLarge)
+		if partial {
+			tables, partial, err = runner.BigQueryTablePreview(ctx, schema, explorerObjectLimit)
+		}
 		win.Update(func() {
 			if a.closed || a.client != client || a.schemaLoading[id] != &version {
 				return
@@ -124,7 +129,7 @@ func (a *App) loadSchema(index int, force ...bool) {
 					a.finishSQLDefinition(id, err)
 					return
 				}
-				a.schemas[i].Tables, a.schemas[i].Loaded = tables, true
+				a.schemas[i].Tables, a.schemas[i].Loaded, a.schemas[i].Partial = tables, true, partial
 				a.schemas[i].FetchedAt = time.Now().UTC()
 				a.schemas[i].FromCache = false
 				for _, t := range tables {
@@ -369,7 +374,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		}
 		filter := strings.ToLower(a.filter)
 		scoped := a.explorerSearch.schemaID == schema.ID()
-		scopedQuery := strings.ToLower(a.explorerSearch.query)
+		scopedQuery := strings.ToLower(strings.TrimSpace(a.explorerSearch.query))
 		schemaMatch := strings.Contains(strings.ToLower(schema.Name), filter)
 		if a.explorerEngine() == database.BigQuery && strings.Contains(strings.ToLower(schema.Project), filter) {
 			schemaMatch = true
@@ -377,7 +382,18 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		groups := make(map[string][]database.Table)
 		counts := make(map[string]int)
 		tableCount := 0
-		for _, table := range schema.Tables {
+		tables := schema.Tables
+		remoteSearch := scoped && schema.Partial && scopedQuery != ""
+		if remoteSearch {
+			tables = a.explorerSearch.resultsFor(scopedQuery)
+		}
+		revealed := a.inspectorTable
+		selectedOutsidePreview := revealed.Name != "" && a.selectedTree == "table:"+revealed.ID() &&
+			revealed.Project == schema.Project && revealed.Schema == schema.Name && (schema.Partial || !schema.Loaded)
+		if selectedOutsidePreview {
+			tables = withSelectedExplorerTable(tables, revealed)
+		}
+		for _, table := range tables {
 			if scoped && !strings.Contains(strings.ToLower(table.Name), scopedQuery) {
 				continue
 			}
@@ -401,7 +417,7 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 				}
 			}
 		}
-		if filter != "" && !schemaMatch && tableCount == 0 && !extraMatch {
+		if filter != "" && !schemaMatch && tableCount == 0 && !extraMatch && !schema.Partial {
 			continue
 		}
 		shown++
@@ -419,16 +435,19 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		}
 		if message := a.schemaErrors[schema.ID()]; message != "" {
 			ui.Text(c, message).Margin(4, 12, 4, 36).MaxHeight(60).FontSize(11).TextColor(k.danger)
-			if ui.Button(c.Key("retry:"+schema.ID()), "Retry loading").Margin(0, 0, 0, 36).Clicked() {
+			if ui.Button(c.Key("retry:"+schema.ID()), "Retry loading").Margin(0, 0, 0, 36).Disabled(a.busy).Clicked() {
 				a.loadSchema(index, schema.Loaded)
 			}
 		} else if a.schemaIsLoading(schema.ID()) {
 			ui.Text(c, "Loading…").Margin(4, 0, 4, 36).FontSize(11).TextColor(k.muted)
 		}
-		if !schema.Loaded {
+		if !schema.Loaded && !selectedOutsidePreview {
 			continue
 		}
 		flat := a.explorerEngine() == database.BigQuery
+		if schema.Partial && !scoped {
+			a.searchMoreRow(c, k, schema, "objects", shift-1, 0)
+		}
 		remaining := explorerObjectLimit
 		for _, group := range []string{"Tables", "Partitioned tables", "Views", "Materialized views", "Foreign tables", "External tables", "Snapshots", "Clones"} {
 			objects := groups[group]
@@ -470,7 +489,8 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 			for _, table := range rows {
 				key := "table:" + table.ID()
 				reveal := filter != "" && !scoped
-				open := a.explorerBranchOpen(key, !a.treeClosed[key], reveal)
+				closed, known := a.treeClosed[key]
+				open := a.explorerBranchOpen(key, !closed && (known || !schema.Partial && schema.Loaded), reveal)
 				row := ui.Row(c.Key(table.ID())).FillWidth().MinWidth(0).Height(28).Padding(0, 6, 0, min(float32(68+tableShift*18), max(float32(8), a.explorerWidth-100))).Gap(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label("Inspect table " + table.Label()).Tooltip(table.Label())
 				if a.revealExplorerRow == key {
 					row.ScrollIntoView()
@@ -517,13 +537,13 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 				a.searchMoreRow(c, k, schema, group, tableShift, counts[group])
 			}
 		}
-		if flat && tableCount > explorerObjectLimit {
+		if flat && !schema.Partial && tableCount > explorerObjectLimit {
 			a.searchMoreRow(c, k, schema, "objects", shift-1, tableCount)
 		}
 		if a.explorerEngine() == database.PostgreSQL && !a.client.Settings().IsAdobeQueryService() {
 			a.extraGroups(c, k, "schema:"+schema.Name, 2+shift)
 		}
-		if tableCount == 0 && (scoped || a.explorerEngine() != database.PostgreSQL) {
+		if tableCount == 0 && !schema.Partial && (scoped || a.explorerEngine() != database.PostgreSQL) {
 			message := "No objects"
 			if filter != "" || scoped {
 				message = "No matching objects"
@@ -538,4 +558,13 @@ func (a *App) schemaTrees(c *ui.Context, k palette, shift int, projects ...strin
 		}
 		ui.Text(c, message).Margin(8, 12).FontSize(11).TextColor(k.muted)
 	}
+}
+
+func withSelectedExplorerTable(tables []database.Table, selected database.Table) []database.Table {
+	for _, table := range tables {
+		if table.ID() == selected.ID() {
+			return tables
+		}
+	}
+	return append(tables[:len(tables):len(tables)], selected)
 }

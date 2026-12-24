@@ -509,7 +509,9 @@ func (a *App) queryParamsModal(c *ui.Context, k palette) {
 	}
 	p := a.queryParams
 	ui.Modal(c.Key("query-parameters-dialog"), &a.showQueryParams, func() {
-		ui.Column(c).Width(480).Gap(14).Label("Query parameters dialog").Children(func() {
+		panel := ui.Column(c).Width(480).Gap(14).Label("Query parameters dialog")
+		panel.Children(func() {
+			submit := panel.Shortcut(ui.Cmd, ui.KeyEnter) || panel.OverlayShortcut(ui.Cmd, ui.KeyEnter)
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, controlIcon("play")).Size(16, 16).TextColor(k.accent)
 				ui.Text(c, "Query Parameters").FontSize(17).FontWeight(600).TextColor(k.text)
@@ -545,7 +547,7 @@ func (a *App) queryParamsModal(c *ui.Context, k palette) {
 							}
 							valInput := ui.TextInput(c.Key("val-"+param.Key), &param.Value).FillWidth().Placeholder(placeholder).Disabled(param.IsNull).Label("Value for " + param.Raw)
 							if valInput.Submitted() {
-								a.submitQueryParams()
+								submit = true
 							}
 						})
 					}
@@ -560,6 +562,7 @@ func (a *App) queryParamsModal(c *ui.Context, k palette) {
 				ui.Spacer(c)
 				if ui.Button(c, "Cancel").Label("Cancel query parameters").Clicked() {
 					a.showQueryParams = false
+					return
 				}
 				actionLabel := "Execute"
 				if p.action == "explain" {
@@ -567,7 +570,7 @@ func (a *App) queryParamsModal(c *ui.Context, k palette) {
 				} else if p.action == "export" {
 					actionLabel = "Export"
 				}
-				if ui.PrimaryButton(c, actionLabel).Label("Execute with parameters").Clicked() {
+				if ui.PrimaryButton(c, actionLabel).Label("Execute with parameters").Clicked() || submit {
 					a.submitQueryParams()
 				}
 			})

@@ -562,3 +562,86 @@ func TestBigQueryProjectCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestBigQueryCompletionOutsideDatasetPreview(t *testing.T) {
+	schema := largeExplorerSchema("my-project", "raw", explorerObjectLimit)
+	schema.Partial = true
+	view := database.Table{Project: schema.Project, Schema: schema.Name, Name: "events_late", Kind: "Views"}
+	settings := database.Config{Project: schema.Project, Dataset: schema.Name}
+	for _, tc := range []struct{ input, insert string }{
+		{"raw.events_l", "`events_late`"},
+		{"`my-project`.raw.events_l", "`events_late`"},
+		{"`my-project.raw.events_l", "`my-project.raw.events_late`"},
+		{"`raw.events_l", "`raw.events_late`"},
+		{"events_l", "`my-project.raw.events_late`"},
+	} {
+		sql := "SELECT * FROM " + tc.input
+		c := sqlCompletionContext(sql, len(sql), database.BigQuery)
+		found := bigQueryCompletionSchema(c, []database.Schema{schema}, settings)
+		if found == nil || found.ID() != schema.ID() {
+			t.Fatalf("lookup scope for %q: %+v (%+v)", tc.input, found, c)
+		}
+		items := bigQueryCompletionItems(c, *found, []database.Table{view}, []database.Schema{schema}, nil, nil)
+		if len(items) != 1 || items[0].Insert != tc.insert || items[0].Label != view.Name {
+			t.Fatalf("completion for %q: %+v, want insert %q", tc.input, items, tc.insert)
+		}
+		if c.openBacktick && !strings.HasPrefix(items[0].FilterText, tc.input) {
+			t.Fatalf("native filter would hide %+v for %q", items[0], tc.input)
+		}
+	}
+	sql := "SELECT * FROM events_l"
+	c := sqlCompletionContext(sql, len(sql), database.BigQuery)
+	if found := bigQueryCompletionSchema(c, []database.Schema{schema}, database.Config{}); found == nil || found.ID() != schema.ID() {
+		t.Fatal("unqualified completion should search the sole large dataset")
+	}
+	other := database.Schema{Project: schema.Project, Name: "other", Loaded: true, Partial: true}
+	if bigQueryCompletionSchema(c, []database.Schema{schema, other}, database.Config{}) != nil {
+		t.Fatal("unqualified completion must not fan out across large datasets")
+	}
+	sql = "SELECT raw.events_l"
+	c = sqlCompletionContext(sql, len(sql), database.BigQuery)
+	if bigQueryCompletionSchema(c, []database.Schema{schema}, settings) != nil {
+		t.Fatal("expression completion must not search the remote table catalog")
+	}
+}
+
+func TestBigQueryColumnCompletionOutsideDatasetPreview(t *testing.T) {
+	table := database.Table{Project: "warehouse", Schema: "raw", Name: "late_events"}
+	schema := largeExplorerSchema(table.Project, table.Schema, explorerObjectLimit)
+	schema.Partial = true
+	schemas := []database.Schema{schema}
+	metadata := map[string]database.TableMetadata{table.ID(): {Kind: "Views", Columns: []database.Column{
+		{Name: "event_id", Type: "INT64"},
+		{Name: "payload", Type: "RECORD", Fields: []database.Column{{Name: "city", Type: "STRING"}}},
+	}}}
+	for _, tc := range []struct{ sql, field, typ string }{
+		{"SELECT event_| FROM `warehouse.raw.late_events`", "event_id", "INT64"},
+		{"SELECT e.event_| FROM `warehouse.raw.late_events` AS e", "event_id", "INT64"},
+		{"SELECT e.payload.c| FROM raw.late_events e", "city", "STRING"},
+		{"SELECT late_events.event_| FROM late_events", "event_id", "INT64"},
+		{"SELECT * FROM `warehouse.raw.late_events` e WHERE e.event_|", "event_id", "INT64"},
+		{"WITH src AS (SELECT * FROM raw.late_events) SELECT src.event_| FROM src", "event_id", "INT64"},
+	} {
+		t.Run(tc.sql, func(t *testing.T) {
+			c := sqlCompletionContext(strings.Replace(tc.sql, "|", "", 1), strings.IndexByte(tc.sql, '|'), database.BigQuery)
+			c.defaultDataset = database.Schema{Project: table.Project, Name: table.Schema}
+			items, missing := sqlCompletions(c, database.BigQuery, schemas, nil)
+			if len(missing) != 1 || missing[0].ID() != table.ID() || findCompletion(items, tc.field) != nil {
+				t.Fatalf("expected one exact metadata lookup, got %+v and %+v", missing, items)
+			}
+			items, missing = sqlCompletions(c, database.BigQuery, schemas, metadata)
+			if item := findCompletion(items, tc.field); item == nil || item.Detail != tc.typ || len(missing) != 0 {
+				t.Fatalf("expected typed field from verified metadata, got %+v with missing %+v", items, missing)
+			}
+		})
+	}
+	ambiguous := append([]database.Schema{schema}, database.Schema{Project: "other", Name: "raw", Loaded: true, Partial: true})
+	items, missing := completionsAt("SELECT e.event_| FROM raw.late_events e", database.BigQuery, ambiguous, metadata)
+	if len(missing) != 0 || findCompletion(items, "event_id") != nil {
+		t.Fatalf("ambiguous dataset resolved to a table: %+v, %+v", missing, items)
+	}
+	items, missing = completionsAt("WITH late_events AS (SELECT 1 AS local_id) SELECT e.| FROM late_events e", database.BigQuery, schemas, metadata)
+	if len(missing) != 0 || findCompletion(items, "local_id") == nil || findCompletion(items, "event_id") != nil {
+		t.Fatalf("CTE alias was shadowed by a physical relation: %+v, %+v", missing, items)
+	}
+}

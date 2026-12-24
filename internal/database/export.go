@@ -17,7 +17,7 @@ import (
 const ExportCellBytes = 16 << 20
 const ExportRowBytes = 32 << 20
 
-// StreamExportQuery owns a fresh read-only session, independent of editor
+// StreamExportQuery owns a separate session, independent of editor
 // transactions and cursors. consume must drain next synchronously on its worker.
 // Rows have bounded individual sizes, with no grid row-count or total-byte cap.
 func (c *Client) StreamExportQuery(ctx context.Context, statement string, consume func(columns []string, next func() ([]string, error)) error) error {
@@ -50,9 +50,10 @@ func (c *Client) StreamExportQuery(ctx context.Context, statement string, consum
 			return err
 		}
 	}
-	tx, err := session.session.BeginTx(ctx, &sql.TxOptions{ReadOnly: session.Engine() == PostgreSQL})
+	// Adobe Query Service supports BEGIN and ROLLBACK, but rejects BEGIN READ ONLY.
+	tx, err := session.session.BeginTx(ctx, &sql.TxOptions{ReadOnly: session.Engine() == PostgreSQL && !session.config.IsAdobeQueryService()})
 	if err != nil {
-		return err
+		return fmt.Errorf("start export transaction: %w", err)
 	}
 	defer tx.Rollback()
 	var rows *sql.Rows

@@ -30,6 +30,28 @@ func TestSQLFormatClauseIndentation(t *testing.T) {
 	}
 }
 
+func TestSQLMoveSelectedLinesShortcut(t *testing.T) {
+	const original = "SELECT 1;\nSELECT 2;\nSELECT 3;\nSELECT 4;"
+	a := &App{}
+	a.addQuery(original)
+	tab := a.currentEditor()
+	v := ui.NewTester(func(c *ui.Context) { a.sqlEditor(c) }, 800, 400)
+	if err := v.Click("SQL query editor"); err != nil {
+		t.Fatal(err)
+	}
+	tab.state.Select(10, 29)
+
+	v.Key(ui.Ctrl|ui.Shift, ui.KeyUp)
+	if got, want := tab.state.Buffer.String(), "SELECT 2;\nSELECT 3;\nSELECT 1;\nSELECT 4;"; got != want {
+		t.Fatalf("move up = %q, want %q", got, want)
+	}
+	v.Key(ui.Ctrl|ui.Shift, ui.KeyUp)
+	v.Key(ui.Ctrl|ui.Shift, ui.KeyDown)
+	if got := tab.state.Buffer.String(); got != original {
+		t.Fatalf("move selected block back = %q, want %q", got, original)
+	}
+}
+
 func TestStatementRange(t *testing.T) {
 	for _, tc := range []struct {
 		sql    string

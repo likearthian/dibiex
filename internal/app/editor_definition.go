@@ -9,7 +9,8 @@ type sqlDefinitionTarget struct {
 	start, end int
 	offset     int // Byte offset of a local definition, or -1 for a catalog object.
 	table      database.Table
-	schema     database.Schema // An unloaded schema for an explicit table path.
+	schema     database.Schema // Catalog scope for an unresolved table path.
+	lookup     database.Table  // Exact BigQuery identity awaiting metadata.
 }
 
 type pendingSQLDefinition struct {
@@ -17,6 +18,7 @@ type pendingSQLDefinition struct {
 	version  uint64
 	offset   int
 	schemaID string
+	lookupID string
 }
 
 type sqlDefinitionCue struct {
@@ -25,33 +27,30 @@ type sqlDefinitionCue struct {
 	x, y       float32
 }
 
-func (target *sqlDefinitionTarget) resolveTable(inference *sqlInference, path []string) bool {
+func (target *sqlDefinitionTarget) resolveTable(inference *sqlInference, path []string, defaults []database.Schema) bool {
+	if inference.engine == database.BigQuery {
+		var defaultDataset database.Schema
+		if len(defaults) != 0 {
+			defaultDataset = defaults[0]
+		}
+		path = bigQueryRelationPath(path, defaultDataset)
+	}
 	if table, ok := inference.table(path); ok {
 		target.table = table
 		return true
 	}
-	if len(path) < 2 || len(path) > 3 {
+	match := inference.relationSchema(path)
+	if match == nil || match.Loaded && !match.Partial {
 		return false
 	}
-	var match database.Schema
-	for _, schema := range inference.schemas {
-		if inference.name(schema.Name) != inference.name(path[len(path)-2]) ||
-			len(path) == 3 && inference.name(schema.Project) != inference.name(path[0]) {
-			continue
-		}
-		if match.Name != "" {
-			return false
-		}
-		match = schema
+	target.schema = database.Schema{Project: match.Project, Name: match.Name}
+	if inference.engine == database.BigQuery {
+		target.lookup = database.Table{Project: match.Project, Schema: match.Name, Name: path[len(path)-1]}
 	}
-	if match.Name == "" || match.Loaded {
-		return false
-	}
-	target.schema = match
 	return true
 }
 
-func sqlDefinitionAt(sql string, offset int, engine database.Engine, adobe bool, schemas []database.Schema) (sqlDefinitionTarget, bool) {
+func sqlDefinitionAt(sql string, offset int, engine database.Engine, adobe bool, schemas []database.Schema, defaults ...database.Schema) (sqlDefinitionTarget, bool) {
 	if len(sql) > completionSQLLimit || offset < 0 || offset > len(sql) {
 		return sqlDefinitionTarget{}, false
 	}
@@ -88,7 +87,7 @@ func sqlDefinitionAt(sql string, offset int, engine database.Engine, adobe bool,
 			target.offset = lo + source.binding.definition.start
 			return target, true
 		}
-		found := target.resolveTable(inference, source.path)
+		found := target.resolveTable(inference, source.path, defaults)
 		return target, found
 	}
 	if alias, ok := scope.aliasAt(tokens, index); ok {
@@ -126,7 +125,7 @@ func sqlDefinitionAt(sql string, offset int, engine database.Engine, adobe bool,
 		case match.binding != nil:
 			target.offset = lo + match.binding.definition.start
 		default:
-			found := target.resolveTable(inference, match.path)
+			found := target.resolveTable(inference, match.path, defaults)
 			return target, found
 		}
 		return target, target.offset != target.start
@@ -138,7 +137,13 @@ func (a *App) editorDefinitionAt(t *queryTab, offset int) (sqlDefinitionTarget, 
 	if a.closed || a.currentEditor() != t || t.state.Buffer.Len() > completionSQLLimit {
 		return sqlDefinitionTarget{}, false
 	}
-	target, ok := sqlDefinitionAt(t.state.Buffer.String(), offset, t.engine, a.client.Settings().IsAdobeQueryService(), a.schemas)
+	settings := a.client.Settings()
+	target, ok := sqlDefinitionAt(t.state.Buffer.String(), offset, t.engine, settings.IsAdobeQueryService(), a.schemas, bigQueryDefaultDataset(settings))
+	if target.lookup.Name != "" {
+		if meta, found := a.metadata[target.lookup.ID()]; found {
+			target.table = bigQueryLookupTable(target.lookup, meta)
+		}
+	}
 	if !ok || target.offset >= 0 {
 		return target, ok
 	}
@@ -164,6 +169,11 @@ func (a *App) goToSQLDefinition(t *queryTab, offset int) {
 		a.revealSQLTable(target.table)
 		return
 	}
+	if a.win != nil && a.client != nil && target.lookup.Name != "" {
+		a.pendingSQLDefinition = &pendingSQLDefinition{tab: t, version: t.state.Buffer.Version(), offset: offset, lookupID: target.lookup.ID()}
+		a.loadTableMetadata(target.lookup)
+		return
+	}
 	if a.win != nil && a.client != nil {
 		for i, schema := range a.schemas {
 			if schema.ID() == target.schema.ID() {
@@ -180,6 +190,16 @@ func (a *App) finishSQLDefinition(schemaID string, err error) {
 	if pending == nil || pending.schemaID != schemaID {
 		return
 	}
+	a.completeSQLDefinition(pending, err)
+}
+
+func (a *App) finishSQLTableLookup(tableID string, err error) {
+	if pending := a.pendingSQLDefinition; pending != nil && pending.lookupID == tableID {
+		a.completeSQLDefinition(pending, err)
+	}
+}
+
+func (a *App) completeSQLDefinition(pending *pendingSQLDefinition, err error) {
 	a.pendingSQLDefinition = nil
 	if a.currentEditor() != pending.tab || pending.tab.state.Buffer.Version() != pending.version ||
 		a.connectionWorkspace != nil && a.connectionWorkspace.active != a {
@@ -200,7 +220,7 @@ func (a *App) revealSQLTable(table database.Table) {
 	a.activateConnection()
 	a.hideExplorer = false
 	a.filter = ""
-	a.explorerSearch = explorerSchemaSearch{}
+	a.clearSchemaSearch()
 	a.searchDisclosure = explorerSearchDisclosure{}
 	if a.treeClosed == nil {
 		a.treeClosed = map[string]bool{}
@@ -226,6 +246,11 @@ func (a *App) revealSQLTable(table database.Table) {
 	a.inspectTable(table)
 }
 
+func bigQueryLookupTable(table database.Table, meta database.TableMetadata) database.Table {
+	table.Kind, table.Partition, table.Clustering = meta.Kind, meta.Partition, meta.Clustering
+	return table
+}
+
 func definitionHint(target sqlDefinitionTarget) string {
 	key := "Ctrl"
 	if ui.Cmd != ui.Ctrl {
@@ -234,7 +259,7 @@ func definitionHint(target sqlDefinitionTarget) string {
 	action := "select in Database Explorer"
 	if target.offset >= 0 {
 		action = "go to definition"
-	} else if target.schema.Name != "" {
+	} else if target.table.Name == "" && target.schema.Name != "" {
 		action = "look up in Database Explorer"
 	}
 	return key + "+click to " + action

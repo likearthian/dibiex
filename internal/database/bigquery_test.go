@@ -287,3 +287,85 @@ func simulationMetadataJobs(t *testing.T, endpoint string) int {
 	}
 	return count
 }
+
+func TestBigQueryLargeDatasetPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/projects/data/datasets/stg/tables/late_match" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(bqapi.Table{
+				Type: "VIEW",
+				Schema: &bqapi.TableSchema{Fields: []*bqapi.TableFieldSchema{
+					{Name: "event_id", Type: "INTEGER"},
+				}},
+			})
+			return
+		}
+		if r.URL.Path != "/projects/data/datasets/stg/tables" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		query := r.URL.Query()
+		page := bqapi.TableList{TotalItems: CatalogLimit + 1}
+		switch query.Get("maxResults") {
+		case "1000":
+			if query.Get("pageToken") == "" {
+				page.NextPageToken = "second"
+			} else {
+				page.Tables = []*bqapi.TableListTables{{
+					TableReference: &bqapi.TableReference{ProjectId: "data", DatasetId: "stg", TableId: "late_match"},
+				}}
+			}
+		case "100":
+			name := "first_table"
+			switch query.Get("pageToken") {
+			case "":
+				page.NextPageToken = "second"
+			case "second":
+				name = "second_table"
+			default:
+				t.Errorf("unexpected page token: %s", query.Get("pageToken"))
+			}
+			page.Tables = []*bqapi.TableListTables{{
+				TableReference: &bqapi.TableReference{ProjectId: "data", DatasetId: "stg", TableId: name},
+				Type:           "VIEW",
+			}}
+		default:
+			t.Errorf("unexpected page size: %s", query.Get("maxResults"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	defer server.Close()
+
+	ctx := context.Background()
+	api, err := bqapi.NewService(ctx, option.WithEndpoint(server.URL+"/"), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{bqAPI: api, config: Config{Engine: BigQuery}}
+	schema := Schema{Project: "data", Name: "stg"}
+	if _, err := client.bigQueryTables(ctx, schema); err != ErrBigQueryDatasetTooLarge {
+		t.Fatalf("expected paged browsing sentinel, got %v", err)
+	}
+	tables, partial, err := client.BigQueryTablePreview(ctx, schema, 100)
+	if err != nil || len(tables) != 1 || tables[0].Name != "first_table" || tables[0].Kind != "Views" || !partial {
+		t.Fatalf("dataset preview: %+v, partial %v, error %v", tables, partial, err)
+	}
+	matches, more, err := client.SearchBigQueryTables(ctx, schema, "LATE", 100)
+	if err != nil || len(matches) != 1 || matches[0].Name != "late_match" || more {
+		t.Fatalf("search beyond preview: %+v, more %v, error %v", matches, more, err)
+	}
+	completions, err := client.CompleteBigQueryTables(ctx, schema, "LAT", 100)
+	if err != nil || len(completions) != 1 || completions[0].Name != "late_match" {
+		t.Fatalf("completion beyond preview: %+v, error %v", completions, err)
+	}
+	completions, err = client.CompleteBigQueryTables(ctx, schema, "match", 100)
+	if err != nil || len(completions) != 0 {
+		t.Fatalf("expected prefix matching, got %+v, error %v", completions, err)
+	}
+	meta, err := client.TableMetadata(ctx, Table{Project: "data", Schema: "stg", Name: "late_match"})
+	if err != nil || meta.Kind != "Views" || len(meta.Columns) != 1 || meta.Columns[0].Name != "event_id" {
+		t.Fatalf("exact metadata lookup beyond preview: %+v, error %v", meta, err)
+	}
+}

@@ -122,7 +122,7 @@ func (a *App) disconnectConnection() <-chan error {
 	a.cancel, a.busy = nil, false
 	a.connection, a.activeTable, a.filter, a.cacheWarning, a.errorText = "", "", "", "", ""
 	a.selectedTree = ""
-	a.explorerSearch = explorerSchemaSearch{}
+	a.clearSchemaSearch()
 	a.explorerCatalog = database.ExplorerCatalog{}
 	a.explorerLoading = false
 	a.explorerError = ""

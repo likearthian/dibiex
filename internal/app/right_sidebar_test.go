@@ -101,3 +101,22 @@ func TestRightSidebarViewSwitch(t *testing.T) {
 		t.Fatal("Files drawer did not return to the docked Files pane")
 	}
 }
+
+func TestCopyInspectorDDLShowsConfirmation(t *testing.T) {
+	table := database.Table{Schema: "public", Name: "events", Kind: "Tables"}
+	ddl := "CREATE TABLE events (event_id integer)"
+	a := &App{connection: "Local database", explorerWidth: 260, editorPercent: 60, hideResults: true, showInspector: true, rightWidth: 320, inspectorDDL: true}
+	a.metadata = map[string]database.TableMetadata{table.ID(): {FetchedAt: time.Now(), DDL: ddl}}
+	a.inspectTable(table)
+	v := ui.NewTester(a.view, 1472, 884)
+	if v.HasText("DDL copied to clipboard") {
+		t.Fatal("confirmation appeared before copying")
+	}
+	if err := v.Click("Copy DDL"); err != nil {
+		t.Fatal(err)
+	}
+	v.Frame()
+	if v.Clipboard() != ddl || !v.HasText("DDL copied to clipboard") {
+		t.Fatalf("copy feedback missing after clipboard write: clipboard=%q", v.Clipboard())
+	}
+}

@@ -620,7 +620,7 @@ func (a *App) resultExportView(c *ui.Context, k palette, f *resultExportForm, wi
 					ui.Text(c, f.source).SingleLine().FillWidth().Padding(8).Border(1, k.border).FontSize(12).TextColor(k.text)
 				})
 				if f.direct {
-					ui.Text(c, "Executes this SQL once and streams all rows directly to the chosen file. SQL LIMIT and billing caps still apply. Uses a separate read-only session.").FontSize(11).TextColor(k.muted)
+					ui.Text(c, "Executes this SQL once in a separate session and streams rows directly to the chosen file. SQL LIMIT and billing caps still apply.").FontSize(11).TextColor(k.muted)
 				} else {
 					summary := fmt.Sprintf("%d loaded rows · %d visible columns", len(f.data.Rows), len(f.data.Columns))
 					if f.filter != "" {
@@ -635,7 +635,7 @@ func (a *App) resultExportView(c *ui.Context, k palette, f *resultExportForm, wi
 					})
 				}
 				if !f.direct && f.rowScope == exportAllRows {
-					ui.Text(c, "Reruns this query in a separate read-only session and streams all matching rows. SQL LIMIT and billing caps still apply. Uses query ordering; editor-only settings and temporary objects are not shared.").FontSize(11).TextColor(k.muted)
+					ui.Text(c, "Reruns this query in a separate session and streams all matching rows in query order. SQL LIMIT and billing caps still apply. Settings and temporary objects are scoped to their session.").FontSize(11).TextColor(k.muted)
 				}
 				designerField(c, k, "Format", func() {
 					ui.Select(c.Key("export-format"), &f.options.Format, []string{"CSV", "Excel (xlsx)", "JSON", "Parquet"}).FillWidth().Label("Export format")

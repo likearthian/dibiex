@@ -84,13 +84,17 @@ func inspectorField(c *ui.Context, k palette, label, value string, nativeName ..
 	})
 }
 
-func inspectorCode(c *ui.Context, k palette, title, sql string) {
+func inspectorCode(c *ui.Context, k palette, title, sql string, onCopy ...func(error)) {
 	ui.Column(c).FillWidth().MinWidth(0).Radius(6).Background(k.header).Border(1, k.border).Children(func() {
 		ui.Row(c).Height(30).Padding(0, 8).Gap(6).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(k.border).Children(func() {
 			ui.Icon(c, controlIcon("sql-file")).Size(13, 13).TextColor(k.muted)
 			ui.Text(c, title).Grow(1).FontSize(11).FontWeight(500).TextColor(k.muted)
-			if toolbarAction(c, k, "copy", "Copy "+title, k.muted).Size(22, 22).Clicked() {
-				c.WriteClipboard(sql)
+			if toolbarAction(c, k, "copy", "Copy "+title, k.muted).Size(22, 22).Disabled(sql == "").Clicked() {
+				var done func(error)
+				if len(onCopy) > 0 {
+					done = onCopy[0]
+				}
+				c.WriteClipboardThen(sql, done)
 			}
 		})
 		ui.Text(c, sql).Margin(10).Selectable().Font("JetBrains Mono").FontSize(11).TextColor(k.text)

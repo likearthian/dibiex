@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"sort"
@@ -186,35 +187,100 @@ func bigQueryResultFields(schema bigquery.Schema) []ResultField {
 	}
 	return fields
 }
+
+// ErrBigQueryDatasetTooLarge indicates that the dataset needs paged browsing.
+var ErrBigQueryDatasetTooLarge = errors.New("dataset exceeds the 10,000 object display limit")
+
 func (c *Client) bigQueryTables(ctx context.Context, schema Schema) ([]Table, error) {
 	var out []Table
 	token := ""
 	for {
-		page, err := c.bqAPI.Tables.List(schema.Project, schema.Name).Context(ctx).MaxResults(MaxRows + 1).PageToken(token).Do()
+		tables, next, err := c.bigQueryTablePage(ctx, schema, token, MaxRows, true)
 		if err != nil {
-			return nil, fmt.Errorf("list BigQuery tables: %w", err)
+			return nil, err
 		}
-		for _, table := range page.Tables {
-			if len(out) == CatalogLimit {
-				return nil, fmt.Errorf("dataset exceeds the 10,000 object display limit")
-			}
-			ref := table.TableReference
-			if ref == nil {
-				continue
-			}
-			partition := bigQueryPartition(table.TimePartitioning, table.RangePartitioning, table.RequirePartitionFilter)
-			kind := bigQueryKind(table.Type, partition)
-			var clustering []string
-			if table.Clustering != nil {
-				clustering = table.Clustering.Fields
-			}
-			out = append(out, Table{Project: ref.ProjectId, Schema: ref.DatasetId, Name: ref.TableId, Kind: kind, Partition: partition, Clustering: clustering})
+		if len(out)+len(tables) > CatalogLimit || len(out)+len(tables) == CatalogLimit && next != "" {
+			return nil, ErrBigQueryDatasetTooLarge
 		}
-		if page.NextPageToken == "" {
+		out = append(out, tables...)
+		if next == "" {
 			break
 		}
-		token = page.NextPageToken
+		token = next
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// BigQueryTablePreview returns a bounded preview and whether the dataset has more objects.
+func (c *Client) BigQueryTablePreview(ctx context.Context, schema Schema, size int) ([]Table, bool, error) {
+	if c.bqAPI == nil || size < 1 || size > MaxRows {
+		return nil, false, fmt.Errorf("invalid BigQuery table preview request")
+	}
+	tables, next, err := c.bigQueryTablePage(ctx, schema, "", size, false)
+	return tables, next != "", err
+}
+
+func (c *Client) bigQueryTablePage(ctx context.Context, schema Schema, token string, size int, fullCatalog bool) ([]Table, string, error) {
+	page, err := c.bqAPI.Tables.List(schema.Project, schema.Name).Context(ctx).MaxResults(int64(size)).PageToken(token).Do()
+	if err != nil {
+		return nil, "", fmt.Errorf("list BigQuery tables: %w", err)
+	}
+	if fullCatalog && page.TotalItems > CatalogLimit {
+		return nil, "", ErrBigQueryDatasetTooLarge
+	}
+	tables := make([]Table, 0, len(page.Tables))
+	for _, table := range page.Tables {
+		ref := table.TableReference
+		if ref == nil {
+			continue
+		}
+		partition := bigQueryPartition(table.TimePartitioning, table.RangePartitioning, table.RequirePartitionFilter)
+		kind := bigQueryKind(table.Type, partition)
+		var clustering []string
+		if table.Clustering != nil {
+			clustering = table.Clustering.Fields
+		}
+		tables = append(tables, Table{Project: ref.ProjectId, Schema: ref.DatasetId, Name: ref.TableId, Kind: kind, Partition: partition, Clustering: clustering})
+	}
+	return tables, page.NextPageToken, nil
+}
+
+// SearchBigQueryTables searches table and view names through the catalog API.
+// It keeps only the requested matches and uses one bounded response at a time.
+func (c *Client) SearchBigQueryTables(ctx context.Context, schema Schema, query string, limit int) ([]Table, bool, error) {
+	return c.findBigQueryTables(ctx, schema, query, limit, strings.Contains)
+}
+
+// CompleteBigQueryTables finds a bounded number of catalog names with the given prefix.
+func (c *Client) CompleteBigQueryTables(ctx context.Context, schema Schema, prefix string, limit int) ([]Table, error) {
+	tables, _, err := c.findBigQueryTables(ctx, schema, prefix, limit, strings.HasPrefix)
+	return tables, err
+}
+
+func (c *Client) findBigQueryTables(ctx context.Context, schema Schema, query string, limit int, matchesName func(string, string) bool) ([]Table, bool, error) {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if c.bqAPI == nil || limit < 1 || limit > MaxRows || query == "" {
+		return nil, false, fmt.Errorf("invalid BigQuery table search")
+	}
+	var matches []Table
+	token := ""
+	for {
+		tables, next, err := c.bigQueryTablePage(ctx, schema, token, MaxRows, false)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, table := range tables {
+			if matchesName(strings.ToLower(table.Name), query) {
+				if len(matches) == limit {
+					return matches, true, nil
+				}
+				matches = append(matches, table)
+			}
+		}
+		if next == "" {
+			return matches, false, nil
+		}
+		token = next
+	}
 }

@@ -52,6 +52,7 @@ type queryTab struct {
 	draftVersion       uint64
 	completionCancel   context.CancelFunc
 	completionID       uint64
+	bigQueryCompletion *bigQueryCompletionRequest
 	signatureCached    bool
 	signatureVersion   uint64
 	signatureOffset    int
@@ -100,7 +101,15 @@ func (t *queryTab) unsaved() bool {
 func newQueryTab(id int, name, sql string) *queryTab {
 	return &queryTab{
 		id: id, name: name,
-		state:     editor.State{Buffer: editor.NewBuffer(sql), Font: ui.Font{Family: "JetBrains Mono"}, Label: "SQL query editor"},
+		state: editor.State{
+			Buffer: editor.NewBuffer(sql),
+			Font:   ui.Font{Family: "JetBrains Mono"},
+			Label:  "SQL query editor",
+			Bindings: []editor.Binding{
+				{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyUp, Command: editor.MoveLinesUp},
+				{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyDown, Command: editor.MoveLinesDown},
+			},
+		},
 		execution: queryExecution{status: "Ready", selected: -1, line: 1},
 	}
 }
@@ -286,6 +295,10 @@ func (a *App) sqlEditor(c *ui.Context) {
 		if ev.Kind == ui.InputScroll || ev.Kind == ui.InputPointerDown {
 			t.definitionCue = sqlDefinitionCue{}
 		}
+		accept := ev.Kind == ui.InputKeyDown && (ev.Key == ui.KeyTab || ev.Key == ui.KeyEnter)
+		if t.bigQueryCompletion != nil && (ev.Kind == ui.InputPointerDown || accept) {
+			t.cancelCompletion()
+		}
 		if engine == database.BigQuery && ev.Kind == ui.InputText && ev.Text == "`" {
 			sel := t.state.Selection()
 			sql := t.state.Buffer.String()
@@ -340,6 +353,7 @@ func (a *App) sqlEditor(c *ui.Context) {
 			view.Cursor(ui.CursorPointer)
 		}
 		if t.state.Focused() {
+			a.continueBigQueryCompletion(t)
 			adobe := a.client != nil && a.client.Settings().IsAdobeQueryService()
 			if help := t.functionHelp(engine, adobe); help != nil {
 				functionHelpView(c, k, help)

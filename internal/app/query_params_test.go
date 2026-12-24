@@ -253,8 +253,9 @@ func TestQueryParametersDialogRunAndMemory(t *testing.T) {
 	v := ui.NewTester(a.view, 1180, 780)
 	v.SetDark(true)
 
-	// Trigger run
-	a.run(false)
+	v.Frame()
+	v.Key(ui.Cmd, ui.KeyEnter)
+	v.Frame()
 	if !a.showQueryParams {
 		t.Fatal("expected showQueryParams to be true")
 	}
@@ -272,8 +273,9 @@ func TestQueryParametersDialogRunAndMemory(t *testing.T) {
 	a.queryParams.params[0].Value = "Hello World"
 	a.queryParams.params[1].Value = "42"
 
-	// Submit dialog
-	a.submitQueryParams()
+	// A second Ctrl+Enter submits the open dialog.
+	v.Key(ui.Cmd, ui.KeyEnter)
+	v.Frame()
 	if a.showQueryParams {
 		t.Fatal("expected showQueryParams to be false after submission")
 	}
